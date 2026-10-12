@@ -7,7 +7,7 @@
    <form method="post"> to the unchanged /transactions route. */
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
-  const { Button, Card, Badge, IconButton, DataTable, EmptyState, Banner, Input, Checkbox, Dialog } = DS;
+  const { Button, Card, Badge, IconButton, DataTable, EmptyState, Banner, Input, Checkbox } = DS;
   const { SearchField, Pagination } = DS;
   const { money, CsrfField, ComboboxField, Segmented, editUrlWithReturn, focusNextOnEnter } = window.KhatayDS;
   const h = React.createElement;
@@ -127,13 +127,33 @@
     const [rate, setRate] = React.useState("");
     const [qty, setQty] = React.useState("");
     const [wantSignature, setWantSignature] = React.useState(false);
+    // an open booking picked from the "Against booking" field - fills
+    // this same entry (party, item, rate, remaining qty) instead of a
+    // separate deliver dialog, so a description etc. can still be added
+    const [booking, setBooking] = React.useState(null);
     const formRef = React.useRef(null);
     const sigInputRef = React.useRef(null);
+
+    // only bookings of the type being entered - Purchase lists purchase
+    // bookings, Sale lists sale bookings
+    const bookingOptions = (P.openBookings || [])
+      .filter((b) => b.voucher_type === type)
+      .map((b) => ({ value: String(b.id), label: b.booking_display + " · " + (b.party_name || "") + " · " + (b.item_name || ""), meta: "Remaining " + b.remaining_qty }));
+
+    function pickBooking(id) {
+      const b = (P.openBookings || []).find((x) => String(x.id) === String(id)) || null;
+      setBooking(b);
+      if (b) {
+        setQty(String(b.remaining_qty));
+        setRate(String(b.rate));
+      }
+    }
 
     function onTypeChange(v) {
       setType(v);
       setDoNo(v === "SALE" ? P.suggestedDoSale : P.suggestedDoPurchase);
       if (v !== "SALE") setWantSignature(false);
+      setBooking(null);
     }
 
     const amount = (parseFloat(qty) || 0) * (parseFloat(rate) || 0);
@@ -195,14 +215,45 @@
             h(Input, { label: "Date", type: "date", name: "date", defaultValue: P.today, required: true, onKeyDown: focusNextOnEnter }),
             h(Input, { label: "D.O. No.", name: "do_no", value: doNo, onChange: (e) => setDoNo(e.target.value), onKeyDown: focusNextOnEnter })
           ),
+          bookingOptions.length > 0 || booking
+            ? h(
+                "div",
+                { style: { display: "flex", gap: "12px", alignItems: "end", marginTop: "20px" } },
+                h("input", { type: "hidden", name: "booking_id", value: booking ? booking.id : "" }),
+                h(
+                  "div",
+                  { style: { flex: 1 } },
+                  h(DS.Combobox, {
+                    label: "Against " + (type === "SALE" ? "sale" : "purchase") + " booking (optional)",
+                    options: bookingOptions,
+                    value: booking ? String(booking.id) : "",
+                    onChange: pickBooking,
+                    placeholder: "Search open " + (type === "SALE" ? "sale" : "purchase") + " bookings…",
+                  })
+                ),
+                booking ? h(Button, { type: "button", variant: "ghost", onClick: () => setBooking(null) }, "Clear booking") : null
+              )
+            : null,
+          booking
+            ? h(Banner, {
+                tone: "info",
+                style: { marginTop: "12px" },
+                title: "Delivering against " + booking.booking_display,
+                children: "Party, item and rate come from the booking. Remaining qty: " + booking.remaining_qty + ".",
+              })
+            : null,
           h(
             "div",
             { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(180px, 1fr))", gap: "20px", marginTop: "20px" } },
             h(ComboboxField, { name: "broker_party_id", label: "Broker", options: brokerOptions, placeholder: "None" }),
+            // keyed on the picked booking so picking one remounts these
+            // two pickers already set to that booking's party and item
             h(ComboboxField, {
+              key: "party-" + (booking ? booking.id : "none"),
               name: "party_id",
               label: "Party",
               options: partyOptions,
+              defaultValue: booking ? booking.party_id : undefined,
               required: step === 1,
               placeholder: "Search…",
               quickAddUrl: P.partyQuickAddUrl,
@@ -210,23 +261,30 @@
               extraCreateFields: { party_type: type === "SALE" ? "Customer" : "Supplier" },
             }),
             h(ComboboxField, {
+              key: "item-" + (booking ? booking.id : "none"),
               name: "quality_id",
               label: "Item / Quality",
               options: itemOptions,
+              defaultValue: booking ? booking.quality_id : undefined,
               required: step === 1,
               placeholder: "Search…",
               quickAddUrl: P.itemQuickAddUrl,
               entityLabel: "item",
               onPick: (v, opt) => {
-                if (type === "SALE" && opt) setRate(String(opt.sale_rate || 0));
+                if (type === "SALE" && opt && !booking) setRate(String(opt.sale_rate || 0));
               },
             })
           ),
           h(
             "div",
             { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(180px, 1fr))", gap: "20px", marginTop: "20px" } },
-            h(Input, { label: "Qty", name: "qty", required: step === 1, type: "number", step: "0.01", value: qty, onChange: (e) => setQty(e.target.value), onKeyDown: focusNextOnEnter }),
-            h(Input, { label: "Rate", name: "rate", required: step === 1, type: "number", step: "0.01", value: rate, onChange: (e) => setRate(e.target.value), onKeyDown: focusNextOnEnter }),
+            h(Input, {
+              label: booking ? "Qty (max " + booking.remaining_qty + ")" : "Qty",
+              name: "qty", required: step === 1, type: "number", step: "0.01",
+              max: booking ? booking.remaining_qty : undefined,
+              value: qty, onChange: (e) => setQty(e.target.value), onKeyDown: focusNextOnEnter,
+            }),
+            h(Input, { label: "Rate", name: "rate", required: step === 1, type: "number", step: "0.01", value: rate, readOnly: !!booking, onChange: (e) => setRate(e.target.value), onKeyDown: focusNextOnEnter }),
             h(Input, { label: "Amount", prefix: "Rs", readOnly: true, value: amount ? amount.toLocaleString("en-PK") : "" })
           ),
           h(
@@ -255,84 +313,6 @@
         ),
         step === 2 ? h(SignaturePad, { onCapture: onCapture, onBack: () => setStep(1) }) : null
       )
-    );
-  }
-
-  /* Alternative to a direct manual entry: pick one of the open Yarn
-     bookings and record a (full or partial) delivery against it
-     instead - same db.deliver_booking() backend the Bookings page's
-     own Deliver dialog uses, just reachable from here too so daily
-     data entry doesn't need a trip to the Bookings section. */
-  function DeliverDialog({ booking, onClose }) {
-    if (!booking) return null;
-    return h(
-      Dialog,
-      { open: true, onClose: onClose, width: 520, title: "Deliver " + booking.booking_display, description: "Remaining: " + booking.remaining_qty },
-      h(
-        "form",
-        { method: "post", action: urlFor(P.deliverBookingUrlBase, booking.id) },
-        h(CsrfField, null),
-        h("input", { type: "hidden", name: "return_to", value: "transactions" }),
-        h(
-          "div",
-          { style: { display: "flex", flexDirection: "column", gap: "16px" } },
-          h(Input, { label: "Deliver Qty (max " + booking.remaining_qty + ")", name: "deliver_qty", type: "number", step: "0.01", max: booking.remaining_qty, defaultValue: booking.remaining_qty, required: true }),
-          h(Input, { label: "Delivery Date", name: "delivery_date", type: "date", defaultValue: P.today }),
-          h(Input, { label: "D.O. No.", name: "do_no" }),
-          h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: 0 }),
-          h(DeliverModeFields)
-        ),
-        h(
-          "div",
-          { style: { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "20px" } },
-          h(Button, { type: "button", variant: "secondary", onClick: onClose }, "Cancel"),
-          h(Button, { type: "submit", icon: "check" }, "Confirm Delivery")
-        )
-      )
-    );
-  }
-
-  function DeliverModeFields() {
-    const [mode, setMode] = React.useState("Cash");
-    return h(
-      React.Fragment,
-      null,
-      h("input", { type: "hidden", name: "mode", value: mode }),
-      h(
-        "div",
-        { style: { display: "flex", flexDirection: "column", gap: "6px" } },
-        h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" } }, "Mode"),
-        h(Segmented, { value: mode, onChange: setMode, options: [{ value: "Cash", label: "Cash" }, { value: "Cheque", label: "Cheque" }] })
-      ),
-      mode === "Cheque" ? h(Input, { label: "Cheque No.", name: "cheque_no" }) : null
-    );
-  }
-
-  function bookingFulfillColumns(setDelivering) {
-    return [
-      { key: "booking_display", label: "Booking #", emphasis: true },
-      { key: "voucher_type", label: "Type", render: (r) => h(Badge, { tone: r.voucher_type === "SALE" ? "ok" : "info" }, r.voucher_type === "SALE" ? "Sale" : "Purchase") },
-      { key: "party_name", label: "Party" },
-      { key: "item_name", label: "Item" },
-      { key: "remaining_qty", label: "Remaining", numeric: true, align: "right" },
-      { key: "rate", label: "Rate", numeric: true, align: "right", render: (r) => money(r.rate) },
-      { key: "actions", label: "", align: "right", render: (r) => h(Button, { size: "sm", onClick: () => setDelivering(r) }, "Deliver") },
-    ];
-  }
-
-  function BookingFulfillCard() {
-    const bookings = P.openBookings || [];
-    const [delivering, setDelivering] = React.useState(null);
-    if (bookings.length === 0) return null;
-    return h(
-      React.Fragment,
-      null,
-      h(
-        Card,
-        { title: "Fulfill an Open Booking", subtitle: "Deliver against an existing booking instead of a fresh direct entry" },
-        h("div", { style: { overflowX: "auto" } }, h(DataTable, { columns: bookingFulfillColumns(setDelivering), rows: bookings }))
-      ),
-      h(DeliverDialog, { booking: delivering, onClose: () => setDelivering(null) })
     );
   }
 
@@ -418,6 +398,6 @@
   window.KhatayDS.mountShell({
     activeId: "transactions",
     topbar: { breadcrumb: "Entry", title: "Purchase & Sale Entry" },
-    content: h(React.Fragment, null, h(SavedBanner), h(EntryCard), h(BookingFulfillCard), h(RecentEntries)),
+    content: h(React.Fragment, null, h(SavedBanner), h(EntryCard), h(RecentEntries)),
   });
 })();

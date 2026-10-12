@@ -31,7 +31,7 @@
         { style: { overflowX: "auto" } },
         h(DataTable, {
           columns: [
-            { key: "ref", label: "Ref #", render: (r) => (r._isTotal ? h("strong", null, "TOTAL") : r.ref) },
+            { key: "ref", label: "Ref #", width: 140, render: (r) => (r._isTotal ? h("strong", null, "TOTAL") : h("span", { style: { whiteSpace: "nowrap" } }, r.ref)) },
             { key: "date", label: "Date" },
             { key: "party", label: "Account", render: (r) => (r._isTotal ? "" : r.party) },
             { key: "remarks", label: "Remarks", render: (r) => (r._isTotal ? "" : r.remarks || "—") },

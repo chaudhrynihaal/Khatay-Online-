@@ -2069,12 +2069,22 @@ def parties():
     cur.execute("SELECT DISTINCT party_id FROM opening_entries")
     parties_with_opening_entries = {r[0] for r in cur.fetchall()}
     conn.close()
+    expense_totals = db.get_expense_account_totals()
     parties_list = []
     for pid, name, city, phone, ptype in rows:
-        balance = db.get_party_balance(pid)
+        if ptype == "Broker":
+            # brokerage is tracked only on the Brokerage page - a broker
+            # never carries a receivable/payable balance here
+            balance, status = 0.0, "Brokerage"
+        elif ptype == "Expense":
+            # an expense head's balance is what's been spent on it
+            balance, status = expense_totals.get(pid, 0.0), "Expense"
+        else:
+            balance = db.get_party_balance(pid)
+            status = "Receivable" if balance > 0 else ("Payable" if balance < 0 else "Settled")
         parties_list.append({
             "id": pid, "name": name, "city": city, "phone": phone, "party_type": ptype,
-            "balance": abs(balance), "status": "Receivable" if balance > 0 else ("Payable" if balance < 0 else "Settled"),
+            "balance": abs(balance), "status": status,
             "has_history": pid in parties_with_transactions or pid in parties_with_opening_entries,
         })
     return render_template("app/parties.html", parties=parties_list, search_q=search_q)
@@ -2342,14 +2352,42 @@ def transactions():
 
     if request.method == "POST":
         voucher_type = request.form.get("voucher_type")
+        signature_data = request.form.get("signature_data", "").strip() or None
+        broker_party_id = request.form.get("broker_party_id") or None
+        broker_party_id = int(broker_party_id) if broker_party_id else None
+
+        # picked one of the open bookings in the entry form - saved as a
+        # delivery against that booking (its own party, item and rate),
+        # with this form's date/D.O./description/etc.
+        booking_id = request.form.get("booking_id", type=int)
+        if booking_id:
+            conn.close()
+            booking = db.get_booking(booking_id)
+            if not booking or booking["voucher_type"] != voucher_type:
+                flash("That booking doesn't match a " + (voucher_type or "").title() + " entry.", "error")
+                return redirect(url_for("transactions"))
+            try:
+                new_id = db.deliver_booking(
+                    booking_id, float(request.form.get("qty") or 0),
+                    do_no=request.form.get("do_no", "").strip(),
+                    credit_days=int(request.form.get("credit_days") or 0),
+                    mode=request.form.get("mode", "Cash"),
+                    cheque_no=request.form.get("cheque_no", "").strip(),
+                    description=request.form.get("description", "").strip(),
+                    delivery_date=request.form.get("date") or None,
+                    broker_party_id=broker_party_id, signature_data=signature_data,
+                )
+            except ValueError as exc:
+                flash(str(exc), "error")
+                return redirect(url_for("transactions"))
+            flash(f"{voucher_type.title()} saved against {booking['booking_display']}.", "success")
+            return redirect(url_for("transactions", saved=new_id))
+
         party_id = int(request.form.get("party_id"))
         quality_id = int(request.form.get("quality_id"))
         qty = float(request.form.get("qty") or 0)
         rate = float(request.form.get("rate") or 0)
         amount = qty * rate
-        signature_data = request.form.get("signature_data", "").strip() or None
-        broker_party_id = request.form.get("broker_party_id") or None
-        broker_party_id = int(broker_party_id) if broker_party_id else None
         broker_name = ""
         if broker_party_id:
             cur.execute("SELECT name FROM parties WHERE id = ?", (broker_party_id,))
@@ -2377,7 +2415,8 @@ def transactions():
         # something that happens automatically on every save.
         return redirect(url_for("transactions", saved=new_id))
 
-    cur.execute("SELECT id, name, party_type FROM parties WHERE is_gl = 0 ORDER BY name")
+    # brokers are picked in their own Broker field, never as the party
+    cur.execute("SELECT id, name, party_type FROM parties WHERE is_gl = 0 AND party_type != 'Broker' ORDER BY name")
     parties_list = [{"id": r[0], "name": r[1], "type": r[2]} for r in cur.fetchall()]
     cur.execute("SELECT id, name FROM parties WHERE party_type = 'Broker' ORDER BY name")
     brokers = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
@@ -2607,7 +2646,9 @@ def recovery():
         flash(f"{voucher_type.title()} saved as {voucher_str}.", "success")
         return redirect(url_for("recovery", saved=new_id))
 
-    cur.execute("SELECT id, name, party_type FROM parties WHERE is_gl = 0 ORDER BY name")
+    # brokers are paid from the Brokerage page only - keeping them out of
+    # here keeps brokerage out of the cash book and the party ledgers
+    cur.execute("SELECT id, name, party_type FROM parties WHERE is_gl = 0 AND party_type != 'Broker' ORDER BY name")
     parties_list = [{"id": r[0], "name": r[1], "type": r[2]} for r in cur.fetchall()]
 
     search_q = request.args.get("q", "").strip()
@@ -2632,14 +2673,28 @@ def recovery():
         else:
             n_cheques = len(db.get_cheques_for_transaction(tid))
             mode_display = f"{n_cheques} cheque(s)" if n_cheques else (mode or "Cash")
-        recent.append({"id": tid, "voucher": db.format_voucher_no(vtype, vno), "date": tdate, "type": vtype,
+        recent.append({"id": tid, "voucher": db.format_voucher_no(vtype, vno), "voucher_no": vno,
+                        "date": tdate, "type": vtype,
                         "party": pname, "mode": mode_display, "amount": amount, "description": desc})
     conn.close()
+
+    # ?edit_contra=<voucher_no> opens the same entry form in Contra mode,
+    # prefilled with that voucher's legs, saving back over it
+    edit_contra = None
+    edit_contra_no = request.args.get("edit_contra", type=int)
+    if edit_contra_no:
+        if not master.user_can_edit(g.user):
+            flash("You don't have permission to edit entries.", "error")
+        else:
+            edit_contra = db.get_contra_entry(edit_contra_no)
+            if not edit_contra:
+                flash("Contra entry not found.", "error")
 
     saved_id = request.args.get("saved", type=int)
     saved_voucher = next((r for r in recent if r["id"] == saved_id), None) if saved_id else None
     return render_template("app/recovery.html", parties=parties_list, recent=recent,
-                            today=date.today().isoformat(), saved_voucher=saved_voucher, search_q=search_q)
+                            today=date.today().isoformat(), saved_voucher=saved_voucher, search_q=search_q,
+                            edit_contra=edit_contra)
 
 
 # --- Capital & Expense entry ---
@@ -2654,9 +2709,14 @@ def capital_expense():
         amount = float(request.form.get("amount") or 0)
         if kind == "expense":
             category = request.form.get("category", "Home")
-            gl_name = {"Home": db.GL_HOME_EXPENSE, "Office": db.GL_OFFICE_EXPENSE,
-                       "Zakat": db.GL_ZAKAT}.get(category, db.GL_HOME_EXPENSE)
-            party_id = db.get_gl_party_id(gl_name, conn)
+            account_ids = {str(a["id"]) for a in db.list_expense_accounts(conn)}
+            if category.startswith("account:") and category[len("account:"):] in account_ids:
+                # one of the user's own Expense-type accounts (Parties)
+                party_id = int(category[len("account:"):])
+            else:
+                gl_name = {"Home": db.GL_HOME_EXPENSE, "Office": db.GL_OFFICE_EXPENSE,
+                           "Zakat": db.GL_ZAKAT}.get(category, db.GL_HOME_EXPENSE)
+                party_id = db.get_gl_party_id(gl_name, conn)
             voucher_type = "EXPENSE"
         else:
             direction = request.form.get("direction", "CAPITAL_IN")
@@ -2680,12 +2740,16 @@ def capital_expense():
     home_id = db.get_gl_party_id(db.GL_HOME_EXPENSE, conn)
     office_id = db.get_gl_party_id(db.GL_OFFICE_EXPENSE, conn)
     zakat_id = db.get_gl_party_id(db.GL_ZAKAT, conn)
-    cur.execute(
-        """SELECT t.id, t.voucher_no, t.date, t.party_id, t.amount, t.description FROM transactions t
-           WHERE t.voucher_type = 'EXPENSE' AND t.party_id IN (?, ?, ?) ORDER BY t.id DESC LIMIT 20""",
-        (home_id, office_id, zakat_id),
-    )
+    expense_accounts = db.list_expense_accounts(conn)
     category_by_pid = {home_id: "Home", office_id: "Office", zakat_id: "Zakat"}
+    category_by_pid.update({a["id"]: a["name"] for a in expense_accounts})
+    pids = list(category_by_pid)
+    cur.execute(
+        f"""SELECT t.id, t.voucher_no, t.date, t.party_id, t.amount, t.description FROM transactions t
+           WHERE t.voucher_type = 'EXPENSE' AND t.party_id IN ({','.join('?' * len(pids))})
+           ORDER BY t.id DESC LIMIT 20""",
+        pids,
+    )
     expenses = []
     for tid, vno, tdate, pid, amount, desc in cur.fetchall():
         expenses.append({"id": tid, "voucher": db.format_voucher_no("EXPENSE", vno), "date": tdate,
@@ -2707,7 +2771,7 @@ def capital_expense():
 
     return render_template("app/capital_expense.html", expenses=expenses, capital=capital,
                             capital_entries=capital_entries, today=date.today().isoformat(),
-                            saved_voucher=saved_voucher)
+                            saved_voucher=saved_voucher, expense_accounts=expense_accounts)
 
 
 # --- print/delete a transaction ---
@@ -2930,14 +2994,7 @@ def contra():
     page. A GET here (an old bookmark/link) just redirects there too."""
     if request.method == "POST":
         try:
-            legs = []
-            party_ids = request.form.getlist("party_id[]")
-            directions = request.form.getlist("direction[]")
-            amounts = request.form.getlist("amount[]")
-            for pid, direction, amt in zip(party_ids, directions, amounts):
-                if not pid or not amt:
-                    continue
-                legs.append({"party_id": int(pid), "direction": direction, "amount": float(amt)})
+            legs = _contra_legs_from_form()
             voucher_no = db.create_contra_entry(request.form.get("date"), legs,
                                                  request.form.get("description", "").strip())
             flash(f"Contra entry saved as {db.format_voucher_no('CONTRA_DR', voucher_no)}.", "success")
@@ -2945,6 +3002,41 @@ def contra():
             flash(str(exc), "error")
         return redirect(url_for("recovery"))
 
+    return redirect(url_for("recovery"))
+
+
+def _contra_legs_from_form():
+    legs = []
+    for pid, direction, amt in zip(request.form.getlist("party_id[]"), request.form.getlist("direction[]"),
+                                   request.form.getlist("amount[]")):
+        if not pid or not amt:
+            continue
+        legs.append({"party_id": int(pid), "direction": direction, "amount": float(amt)})
+    return legs
+
+
+@app.route("/contra/<int:voucher_no>/edit", methods=["POST"])
+@edit_permission_required
+def edit_contra(voucher_no):
+    """Saves an edited contra voucher - the form itself is Receipt &
+    Payment's own entry form in Contra mode (/recovery?edit_contra=N)."""
+    try:
+        db.update_contra_entry(voucher_no, request.form.get("date"), _contra_legs_from_form(),
+                               request.form.get("description", "").strip())
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("recovery", edit_contra=voucher_no))
+    flash(f"Contra entry {db.format_voucher_no('CONTRA_DR', voucher_no)} updated.", "success")
+    return redirect(url_for("recovery"))
+
+
+@app.route("/contra/<int:voucher_no>/delete", methods=["POST"])
+@delete_permission_required
+def delete_contra(voucher_no):
+    if db.delete_contra_entry(voucher_no):
+        flash("Contra entry deleted.", "success")
+    else:
+        flash("Contra entry not found.", "error")
     return redirect(url_for("recovery"))
 
 
@@ -2971,8 +3063,16 @@ def report_stock():
     conn.close()
     total_value = sum(i["value"] for i in items if i["stock"] > 0)
     negative_stock_count = sum(1 for i in items if i["stock"] < 0)
+
+    # ?view=ledger - Stock Ledger by count: opening/in/out/closing qty
+    # per item for a date range (printable via /reports/pdf/stock_ledger)
+    view = "ledger" if request.args.get("view") == "ledger" else "summary"
+    date_from = request.args.get("from") or date.today().replace(day=1).isoformat()
+    date_to = request.args.get("to") or date.today().isoformat()
+    stock_ledger = db.get_stock_ledger_by_count(date_from, date_to) if view == "ledger" else None
     return render_template("app/stock.html", items=items, total_value=total_value,
-                            negative_stock_count=negative_stock_count)
+                            negative_stock_count=negative_stock_count, view=view,
+                            stock_ledger=stock_ledger, date_from=date_from, date_to=date_to)
 
 
 @app.route("/reports/quality-ledger")
@@ -3008,7 +3108,9 @@ def report_ledger():
     # those instead of a trading party (their party_type is literally
     # 'GL', which already shows as a "(GL)" tag via the existing
     # "name (type)" label in yarn-report-ledger.js's party picker)
-    cur.execute("SELECT id, name, party_type FROM parties ORDER BY (is_gl = 1), name")
+    # brokers are left out - brokerage has its own separate Brokerage
+    # page and never posts into a party ledger
+    cur.execute("SELECT id, name, party_type FROM parties WHERE party_type != 'Broker' ORDER BY (is_gl = 1), name")
     parties_list = [{"id": r[0], "name": r[1], "type": r[2]} for r in cur.fetchall()]
 
     party_id = request.args.get("party_id", type=int)
@@ -3018,11 +3120,12 @@ def report_ledger():
     total_debit = total_credit = 0.0
 
     if party_id:
-        cur.execute("SELECT name, city, phone, ntn, stn, opening_balance FROM parties WHERE id = ?", (party_id,))
+        cur.execute("SELECT name, city, phone, ntn, stn, opening_balance, party_type FROM parties WHERE id = ?",
+                    (party_id,))
         prow = cur.fetchone()
         if prow:
             party = {"name": prow[0], "city": prow[1], "phone": prow[2], "ntn": prow[3],
-                     "stn": prow[4], "opening_balance": prow[5] or 0.0}
+                     "stn": prow[4], "opening_balance": prow[5] or 0.0, "type": prow[6]}
 
             # detailed imported opening entries (if any) replace the
             # single lump-sum opening_balance line, same logic as the
@@ -3038,7 +3141,7 @@ def report_ledger():
             cur.execute(
                 """SELECT t.date, t.voucher_type, t.voucher_no, t.do_no, q.name, t.qty, t.amount, t.description
                    FROM transactions t LEFT JOIN quality q ON q.id = t.quality_id
-                   WHERE t.party_id = ? ORDER BY t.date, t.id""",
+                   WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE' ORDER BY t.date, t.id""",
                 (party_id,),
             )
             txn_rows = cur.fetchall()
@@ -3124,6 +3227,10 @@ def report_pdf(report_name):
         elif report_name == "stock":
             with_value = request.args.get("with_value", "1") != "0"
             path = pdf_export.generate_stock_report_pdf(with_value=with_value)
+        elif report_name == "stock_ledger":
+            path = pdf_export.generate_stock_ledger_pdf(
+                request.args.get("from") or date.today().replace(day=1).isoformat(),
+                request.args.get("to") or date.today().isoformat())
         elif report_name == "trial_balance":
             path = pdf_export.generate_trial_balance_pdf()
         elif report_name == "balance_sheet":

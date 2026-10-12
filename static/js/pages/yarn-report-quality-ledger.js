@@ -67,7 +67,7 @@
               { style: { overflowX: "auto" } },
               h(DataTable, {
                 columns: [
-                  { key: "voucher_display", label: "Voucher #", emphasis: true },
+                  { key: "voucher_display", label: "Voucher #", emphasis: true, width: 140, render: (r) => h("span", { style: { whiteSpace: "nowrap" } }, r.voucher_display) },
                   { key: "date", label: "Date" },
                   { key: "voucher_type", label: "Type", render: (r) => h(Badge, { tone: r.voucher_type === "PURCHASE" ? "info" : "ok" }, r.voucher_type === "PURCHASE" ? "Purchase" : "Sale") },
                   { key: "party_name", label: "Party", render: (r) => r.party_name || "—" },

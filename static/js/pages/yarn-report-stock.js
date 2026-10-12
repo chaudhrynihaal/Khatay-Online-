@@ -6,10 +6,84 @@
    rate/value columns always visible either way). */
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
-  const { Card, DataTable, EmptyState, StatCard, SearchField } = DS;
+  const { Card, DataTable, EmptyState, StatCard, SearchField, Tabs, Input, Button } = DS;
   const { money, ExportButtons, Segmented } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
+
+  function qty(n) {
+    return (Math.round((n || 0) * 100) / 100).toLocaleString("en-PK");
+  }
+
+  function viewUrl(view) {
+    const u = new URL(P.nav.reportStock, window.location.origin);
+    if (view === "ledger") u.searchParams.set("view", "ledger");
+    return u.pathname + u.search;
+  }
+
+  /* Stock Ledger by count - opening / in / out / closing quantity per
+     item for a date range, no values. Printed via the stock_ledger PDF
+     with the same from/to on screen. */
+  function StockLedgerView() {
+    const all = P.stockLedger || [];
+    const [q, setQ] = React.useState("");
+    const [hideIdle, setHideIdle] = React.useState("1");
+    const rows = React.useMemo(() => {
+      const needle = q.trim().toLowerCase();
+      return all.filter((r) => {
+        if (hideIdle === "1" && !r.opening && !r.qty_in && !r.qty_out && !r.closing) return false;
+        return !needle || (r.name || "").toLowerCase().includes(needle) || (r.area || "").toLowerCase().includes(needle);
+      });
+    }, [all, q, hideIdle]);
+    const total = (k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
+    const totalRow = { id: "__total", _isTotal: true, name: "TOTAL", opening: total("opening"), qty_in: total("qty_in"), qty_out: total("qty_out"), closing: total("closing") };
+    const bold = (r, v) => h("span", { style: { fontWeight: r._isTotal ? "var(--fw-bold)" : undefined } }, v);
+
+    return h(
+      React.Fragment,
+      null,
+      h(
+        "form",
+        { method: "get", action: P.nav.reportStock, style: { display: "flex", gap: "10px", alignItems: "end", flexWrap: "wrap" } },
+        h("input", { type: "hidden", name: "view", value: "ledger" }),
+        h(Input, { label: "From", type: "date", name: "from", defaultValue: P.dateFrom }),
+        h(Input, { label: "To", type: "date", name: "to", defaultValue: P.dateTo }),
+        h(Button, { type: "submit", variant: "secondary" }, "Show"),
+        h("div", { style: { flex: 1 } }),
+        h(ExportButtons, { pdfUrl: P.ledgerPdfUrl, params: { from: P.dateFrom, to: P.dateTo } })
+      ),
+      h(
+        "div",
+        { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap" } },
+        h(SearchField, { value: q, onChange: (e) => setQ(e.target.value), placeholder: "Find by item or area…", width: 280 }),
+        h(Segmented, { value: hideIdle, onChange: setHideIdle, options: [{ value: "1", label: "Items with stock or movement" }, { value: "0", label: "All items" }] })
+      ),
+      h(
+        Card,
+        { title: "Stock Ledger (by count)", subtitle: P.dateFrom + " to " + P.dateTo + " · quantities only", padding: "none" },
+        rows.length === 0
+          ? h(EmptyState, { icon: "package", title: "No stock or movement in this period" })
+          : h(
+              "div",
+              { style: { overflowX: "auto" } },
+              h(DataTable, {
+                columns: [
+                  { key: "name", label: "Item / Quality", emphasis: true, render: (r) => bold(r, r.name) },
+                  { key: "area", label: "Area", render: (r) => (r._isTotal ? "" : r.area || "—") },
+                  { key: "opening", label: "Opening", numeric: true, align: "right", render: (r) => bold(r, qty(r.opening)) },
+                  { key: "qty_in", label: "In (Purchased)", numeric: true, align: "right", render: (r) => bold(r, r.qty_in ? "+" + qty(r.qty_in) : "—") },
+                  { key: "qty_out", label: "Out (Sold)", numeric: true, align: "right", render: (r) => bold(r, r.qty_out ? "−" + qty(r.qty_out) : "—") },
+                  {
+                    key: "closing", label: "Closing", numeric: true, align: "right", emphasis: true,
+                    render: (r) => h("span", { style: { fontWeight: "var(--fw-bold)", color: r.closing < 0 ? "var(--red-600)" : undefined } }, qty(r.closing)),
+                  },
+                ],
+                rows: rows.concat([totalRow]),
+              })
+            )
+      )
+    );
+  }
 
   function columns(withValue) {
     const cols = [
@@ -36,6 +110,19 @@
   }
 
   function Root() {
+    return h(
+      React.Fragment,
+      null,
+      h(Tabs, {
+        value: P.view === "ledger" ? "ledger" : "summary",
+        onChange: (v) => (window.location.href = viewUrl(v)),
+        items: [{ id: "summary", label: "Stock Summary" }, { id: "ledger", label: "Stock Ledger (by count)" }],
+      }),
+      P.view === "ledger" ? h(StockLedgerView) : h(SummaryView)
+    );
+  }
+
+  function SummaryView() {
     const allItems = P.items || [];
     const [withValue, setWithValue] = React.useState("1");
     const [q, setQ] = React.useState("");

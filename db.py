@@ -809,7 +809,8 @@ def list_bookings(status=None):
     conn = get_connection()
     cur = conn.cursor()
     query = """SELECT b.id, b.booking_no, b.voucher_type, b.date, p.name, q.name,
-                      b.qty, b.rate, b.amount, b.delivery_terms, b.status, b.delivered_qty
+                      b.qty, b.rate, b.amount, b.delivery_terms, b.status, b.delivered_qty,
+                      b.party_id, b.quality_id
                FROM bookings b
                LEFT JOIN parties p ON p.id = b.party_id
                LEFT JOIN quality q ON q.id = b.quality_id"""
@@ -823,10 +824,11 @@ def list_bookings(status=None):
     conn.close()
     results = []
     for (bid, bno, vtype, bdate, party_name, item_name, qty, rate, amount,
-         terms, status_, delivered_qty) in rows:
+         terms, status_, delivered_qty, party_id, quality_id) in rows:
         results.append({
             "id": bid, "booking_display": format_booking_no(bno), "voucher_type": vtype,
-            "date": bdate, "party_name": party_name, "item_name": item_name,
+            "date": bdate, "party_id": party_id, "quality_id": quality_id,
+            "party_name": party_name, "item_name": item_name,
             "qty": qty, "rate": rate, "amount": amount, "delivery_terms": terms,
             "status": status_, "delivered_qty": delivered_qty, "remaining_qty": qty - delivered_qty,
         })
@@ -861,7 +863,8 @@ def get_booking(booking_id):
 
 
 def deliver_booking(booking_id, deliver_qty, do_no="", credit_days=0, mode="Cash",
-                     cheque_no="", description="", delivery_date=None):
+                     cheque_no="", description="", delivery_date=None,
+                     broker_party_id=None, signature_data=None):
     """Converts (all or part of) a booking into a real Sale/Purchase
     transaction - the same kind of transaction the Purchase & Sale
     entry screen creates, so it flows into stock, the receivable/
@@ -880,17 +883,23 @@ def deliver_booking(booking_id, deliver_qty, do_no="", credit_days=0, mode="Cash
 
     conn = get_connection()
     cur = conn.cursor()
+    broker_name = None
+    if broker_party_id:
+        cur.execute("SELECT name FROM parties WHERE id = ?", (broker_party_id,))
+        row = cur.fetchone()
+        broker_name = row[0] if row else None
     voucher_no = get_next_voucher_no(booking["voucher_type"], conn)
     amount = deliver_qty * booking["rate"]
     cur.execute(
         """INSERT INTO transactions
-           (date, voucher_type, voucher_no, do_no, party_id, broker, quality_id, qty, rate, amount,
-            cash_or_cheque, cheque_no, description, credit_days, booking_id, created_at)
-           VALUES (?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)""",
+           (date, voucher_type, voucher_no, do_no, party_id, broker, broker_party_id, quality_id, qty, rate,
+            amount, cash_or_cheque, cheque_no, description, credit_days, booking_id, signature_data, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (delivery_date, booking["voucher_type"], voucher_no, do_no or booking["booking_display"],
-         booking["party_id"], booking["quality_id"], deliver_qty, booking["rate"], amount,
-         mode, cheque_no, description or f"Delivery against {booking['booking_display']}",
-         credit_days, booking_id, now_iso()),
+         booking["party_id"], broker_name, broker_party_id, booking["quality_id"], deliver_qty,
+         booking["rate"], amount, mode, cheque_no,
+         description or f"Delivery against {booking['booking_display']}",
+         credit_days, booking_id, signature_data, now_iso()),
     )
     new_txn_id = cur.lastrowid
 
@@ -955,7 +964,7 @@ def _fifo_aging(invoice_voucher_type, settling_voucher_type, as_of_date=None):
     cur = conn.cursor()
     cur.execute(
         "SELECT id, name, opening_balance, created_at, phone FROM parties "
-        "WHERE is_gl = 0 AND party_type NOT IN ('Expense', 'Bank') ORDER BY name"
+        "WHERE is_gl = 0 AND party_type NOT IN ('Expense', 'Bank', 'Broker') ORDER BY name"
     )
     parties = cur.fetchall()
 
@@ -1087,10 +1096,12 @@ def get_payable_aging(as_of_date=None):
 # CAPITAL_OUT, and CONTRA_DR / CONTRA_CR (Sale/Purchase on their own are
 # just invoices - the cash only moves when a Receipt or Payment is later
 # recorded against them). Contra entries are treated as real cash
-# movement here (e.g. "Cash to Bank") - every contra entry balances
-# Dr == Cr across its own legs by construction, so including them never
-# changes the ALL-TIME closing balance, only which period an in-range
-# movement is counted in and whether it's visible in the Cash Book at all.
+# movement here (e.g. "Cash to Bank") - the Jama (CONTRA_CR) leg on the
+# money-in side, the Banam (CONTRA_DR) leg on the money-out side. Every
+# contra entry balances Dr == Cr across its own legs by construction, so
+# including them never changes the ALL-TIME closing balance, only which
+# period an in-range movement is counted in and whether it's visible in
+# the Cash Book at all.
 # ---------------------------------------------------------------------
 CASH_IN_TYPES = ("RECEIPT", "CAPITAL_IN", "CONTRA_CR")
 CASH_OUT_TYPES = ("PAYMENT", "EXPENSE", "CAPITAL_OUT", "CONTRA_DR")
@@ -1221,6 +1232,59 @@ def get_cash_taccount(date_from, date_to):
 # actually sold. Net Profit = Gross Profit - Home Expense - Office
 # Expense for the same period.
 # ---------------------------------------------------------------------
+def list_expense_accounts(conn=None):
+    """User-opened expense heads - parties with party_type 'Expense' (not
+    the built-in Home/Office/Zakat GL rows). Each one is its own expense
+    category on the Capital & Expense screen and its own line in Profit &
+    Loss."""
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, name FROM parties WHERE party_type = 'Expense' AND is_gl = 0 ORDER BY name")
+    rows = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
+    if owns_conn:
+        conn.close()
+    return rows
+
+
+def get_expense_account_totals(date_from=None, date_to=None, conn=None, include_expense_vouchers=True):
+    """Net amount charged to each Expense-type account in the period,
+    however it was posted: an Expense voucher, a Payment from Receipt &
+    Payment, or a contra leg (Banam/Dr adds to the expense, Jama/Cr and a
+    Receipt reduce it, e.g. a refund). Returns {party_id: amount}.
+    include_expense_vouchers=False leaves out EXPENSE vouchers - i.e. only
+    the part that get_party_balance() also counts."""
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_connection()
+    cur = conn.cursor()
+    query = """SELECT t.party_id, t.voucher_type, SUM(t.amount) FROM transactions t
+               JOIN parties p ON p.id = t.party_id
+               WHERE p.party_type = 'Expense' AND p.is_gl = 0"""
+    params = []
+    if date_from is not None:
+        query += " AND t.date >= ?"
+        params.append(date_from)
+    if date_to is not None:
+        query += " AND t.date <= ?"
+        params.append(date_to)
+    query += " GROUP BY t.party_id, t.voucher_type"
+    cur.execute(query, params)
+    totals = {}
+    for pid, vtype, amount in cur.fetchall():
+        amount = amount or 0.0
+        if vtype == "EXPENSE" and not include_expense_vouchers:
+            continue
+        if vtype in ("EXPENSE", "PAYMENT", "CONTRA_DR"):
+            totals[pid] = totals.get(pid, 0.0) + amount
+        elif vtype in ("RECEIPT", "CONTRA_CR"):
+            totals[pid] = totals.get(pid, 0.0) - amount
+    if owns_conn:
+        conn.close()
+    return totals
+
+
 def get_profit_summary(date_from, date_to):
     conn = get_connection()
     cur = conn.cursor()
@@ -1250,22 +1314,31 @@ def get_profit_summary(date_from, date_to):
         (home_id, office_id, zakat_id, date_from, date_to),
     )
     expense_sums = {r[0]: (r[1] or 0.0) for r in cur.fetchall()}
+    account_totals = get_expense_account_totals(date_from, date_to, conn)
+    other_expenses = [
+        {"id": a["id"], "name": a["name"], "amount": account_totals.get(a["id"], 0.0)}
+        for a in list_expense_accounts(conn)
+        if abs(account_totals.get(a["id"], 0.0)) > 1e-9
+    ]
     conn.close()
 
     home_expense = expense_sums.get(home_id, 0.0)
     office_expense = expense_sums.get(office_id, 0.0)
     zakat_expense = expense_sums.get(zakat_id, 0.0)
+    other_expense_total = sum(e["amount"] for e in other_expenses)
     # Zakat is a personal draw against capital, not a business cost - it
     # does NOT reduce trading profit (see get_capital_summary, where it
     # reduces the Capital Account balance directly instead). Still
     # returned here for reference/display.
-    net_profit = gross_profit - home_expense - office_expense
+    net_profit = gross_profit - home_expense - office_expense - other_expense_total
 
     return {
         "total_sales": total_sales, "total_purchases": total_purchases,
         "opening_stock_value": opening_stock_value, "closing_stock_value": closing_stock_value,
         "cogs": cogs, "gross_profit": gross_profit, "home_expense": home_expense,
-        "office_expense": office_expense, "zakat_expense": zakat_expense, "net_profit": net_profit,
+        "office_expense": office_expense, "zakat_expense": zakat_expense,
+        "other_expenses": other_expenses, "other_expense_total": other_expense_total,
+        "net_profit": net_profit,
     }
 
 
@@ -1343,9 +1416,15 @@ def get_balance_sheet(as_of_date=None):
     opening_stock_equity = cur.fetchone()[0] or 0.0
     conn.close()
 
+    # what's been charged to an Expense-type account already reduced
+    # Retained Earnings (see get_profit_summary) - it isn't also money
+    # owed to/by that account, so only whatever's left over (e.g. its
+    # opening balance) stays a receivable/payable
+    expense_flow = get_expense_account_totals(None, as_of_date, include_expense_vouchers=False)
+
     receivables, payables = [], []
     for party_id, name in party_rows:
-        balance = get_party_balance(party_id)
+        balance = get_party_balance(party_id) - expense_flow.get(party_id, 0.0)
         if balance > 1e-9:
             receivables.append({"name": name, "amount": balance})
         elif balance < -1e-9:
@@ -1502,16 +1581,28 @@ def get_next_contra_no(conn=None):
     return (row[0] or 0) + 1
 
 
+def _validate_contra_legs(legs):
+    """direction 'DR' = Banam (the party's account is debited), 'CR' =
+    Jama (credited) - same sides as SALE/PAYMENT vs PURCHASE/RECEIPT in
+    get_party_balance()."""
+    total_dr = sum(l["amount"] for l in legs if l["direction"] == "DR")
+    total_cr = sum(l["amount"] for l in legs if l["direction"] == "CR")
+    if abs(total_dr - total_cr) > 0.01:
+        raise ValueError(f"Entry doesn't balance: Banam {total_dr:,.2f} vs Jama {total_cr:,.2f}")
+    if len(legs) < 2:
+        raise ValueError("A contra entry needs at least two parties.")
+    for leg in legs:
+        if leg["direction"] not in ("DR", "CR"):
+            raise ValueError("Each line must be either Jama or Banam.")
+        if leg["amount"] <= 0:
+            raise ValueError("Every amount must be more than zero.")
+
+
 def create_contra_entry(date_, legs, description=""):
     """legs: list of dicts {party_id, direction ('DR' or 'CR'), amount}.
     Every leg shares one reference number. Raises ValueError if the
     entry doesn't balance (total Dr must equal total Cr)."""
-    total_dr = sum(l["amount"] for l in legs if l["direction"] == "DR")
-    total_cr = sum(l["amount"] for l in legs if l["direction"] == "CR")
-    if abs(total_dr - total_cr) > 0.01:
-        raise ValueError(f"Entry doesn't balance: Dr {total_dr:,.2f} vs Cr {total_cr:,.2f}")
-    if len(legs) < 2:
-        raise ValueError("A contra entry needs at least two parties.")
+    _validate_contra_legs(legs)
 
     conn = get_connection()
     cur = conn.cursor()
@@ -1527,6 +1618,96 @@ def create_contra_entry(date_, legs, description=""):
     conn.commit()
     conn.close()
     return voucher_no
+
+
+def get_contra_entry(voucher_no):
+    """One contra voucher with all of its legs, or None."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT t.date, t.voucher_type, t.party_id, p.name, t.amount, t.description
+           FROM transactions t LEFT JOIN parties p ON p.id = t.party_id
+           WHERE t.voucher_no = ? AND t.voucher_type IN ('CONTRA_DR','CONTRA_CR')
+           ORDER BY t.id""",
+        (voucher_no,),
+    )
+    rows = cur.fetchall()
+    conn.close()
+    if not rows:
+        return None
+    return {
+        "voucher_no": voucher_no, "voucher_display": format_voucher_no("CONTRA_DR", voucher_no),
+        "date": rows[0][0], "description": rows[0][5] or "",
+        "legs": [{"party_id": pid, "party_name": pname, "amount": amount,
+                  "direction": "DR" if vtype == "CONTRA_DR" else "CR"}
+                 for _, vtype, pid, pname, amount, _ in rows],
+    }
+
+
+def update_contra_entry(voucher_no, date_, legs, description=""):
+    """Replaces every leg of an existing contra voucher, keeping its
+    reference number. Same validation as create_contra_entry()."""
+    _validate_contra_legs(legs)
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT created_at FROM transactions WHERE voucher_no = ? "
+                "AND voucher_type IN ('CONTRA_DR','CONTRA_CR') ORDER BY id LIMIT 1", (voucher_no,))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        raise ValueError("Contra entry not found.")
+    created_at = row[0] or now_iso()
+    cur.execute("DELETE FROM transactions WHERE voucher_no = ? AND voucher_type IN ('CONTRA_DR','CONTRA_CR')",
+                (voucher_no,))
+    for leg in legs:
+        cur.execute(
+            """INSERT INTO transactions
+               (date, voucher_type, voucher_no, party_id, amount, description, created_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (date_, "CONTRA_DR" if leg["direction"] == "DR" else "CONTRA_CR", voucher_no,
+             leg["party_id"], leg["amount"], description, created_at),
+        )
+    conn.commit()
+    conn.close()
+
+
+def delete_contra_entry(voucher_no):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM transactions WHERE voucher_no = ? AND voucher_type IN ('CONTRA_DR','CONTRA_CR')",
+                (voucher_no,))
+    removed = cur.rowcount
+    conn.commit()
+    conn.close()
+    return removed > 0
+
+
+def get_stock_ledger_by_count(date_from, date_to):
+    """Stock ledger by count (quantities only, no values) - one row per
+    item: opening qty on date_from, qty in (purchases) and out (sales)
+    during the period, and the closing qty on date_to."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, name, city_area FROM quality ORDER BY name")
+    items = cur.fetchall()
+    cur.execute(
+        "SELECT quality_id, voucher_type, SUM(qty) FROM transactions "
+        "WHERE voucher_type IN ('SALE','PURCHASE') AND quality_id IS NOT NULL AND date BETWEEN ? AND ? "
+        "GROUP BY quality_id, voucher_type",
+        (date_from, date_to),
+    )
+    moved = {}
+    for qid, vtype, qty in cur.fetchall():
+        moved.setdefault(qid, {})[vtype] = qty or 0.0
+    rows = []
+    for qid, name, area in items:
+        opening = get_stock_qty_as_of(qid, _day_before(date_from), conn)
+        qty_in = moved.get(qid, {}).get("PURCHASE", 0.0)
+        qty_out = moved.get(qid, {}).get("SALE", 0.0)
+        rows.append({"id": qid, "name": name, "area": area, "opening": opening,
+                     "qty_in": qty_in, "qty_out": qty_out, "closing": opening + qty_in - qty_out})
+    conn.close()
+    return rows
 
 
 def list_contra_entries():

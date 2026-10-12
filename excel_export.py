@@ -206,7 +206,7 @@ def generate_ledger_excel(party_id, date_from=None, date_to=None, output_path=No
 
     query = """SELECT t.date, t.voucher_type, t.voucher_no, t.do_no, q.name, t.qty, t.rate, t.amount
                FROM transactions t LEFT JOIN quality q ON q.id = t.quality_id
-               WHERE t.party_id = ?"""
+               WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE'"""
     params = [party_id]
     if date_from and date_to:
         query += " AND t.date BETWEEN ? AND ?"
@@ -391,8 +391,9 @@ def generate_profit_excel(date_from, date_to, output_path=None):
         ("Opening Stock Value", profit["opening_stock_value"]), ("Closing Stock Value", profit["closing_stock_value"]),
         ("Cost of Goods Sold", profit["cogs"]), ("Gross Profit", profit["gross_profit"]),
         ("Home Expense", profit["home_expense"]), ("Office Expense", profit["office_expense"]),
-        ("Net Profit", profit["net_profit"]),
     ]
+    rows_data += [(e["name"], e["amount"]) for e in profit.get("other_expenses", [])]
+    rows_data.append(("Net Profit", profit["net_profit"]))
     for label, value in rows_data:
         ws.append([label, value])
         ws.cell(row=ws.max_row, column=2).number_format = MONEY_FORMAT

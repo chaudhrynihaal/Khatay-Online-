@@ -12,7 +12,9 @@
   const h = React.createElement;
   const P = window.__PAGE__;
 
-  const STATUS_TONE = { Receivable: "info", Payable: "warn", Settled: "ok" };
+  // Brokerage: tracked only on the Brokerage page, never a ledger balance.
+  // Expense: an expense head - its balance is the total spent on it.
+  const STATUS_TONE = { Receivable: "info", Payable: "warn", Settled: "ok", Brokerage: "neutral", Expense: "neutral" };
 
   function SearchBar() {
     const [value, setValue] = React.useState(P.searchQ || "");
@@ -57,7 +59,13 @@
       { key: "city", label: "City", width: 130, render: (r) => r.city || "—" },
       { key: "phone", label: "Phone", width: 140, render: (r) => r.phone || "—" },
       { key: "balance", label: "Balance", numeric: true, align: "right", width: 130, render: (r) => (r.balance === 0 ? "—" : money(r.balance)) },
-      { key: "status", label: "Status", width: 120, render: (r) => h(Badge, { tone: STATUS_TONE[r.status] }, r.status) },
+      {
+        key: "status", label: "Status", width: 120,
+        render: (r) =>
+          r.status === "Brokerage"
+            ? h("a", { href: P.nav.reportBrokerage, style: { textDecoration: "none" } }, h(Badge, { tone: STATUS_TONE[r.status] }, "See Brokerage"))
+            : h(Badge, { tone: STATUS_TONE[r.status] }, r.status === "Expense" ? "Expense (spent)" : r.status),
+      },
       {
         key: "actions",
         label: "",

@@ -106,9 +106,22 @@
     );
   }
 
+  /* Jama / Banam, the way a khata is written: Banam (debit) = the
+     party's account is charged - they owe you more, or you owe them
+     less; Jama (credit) = the party's account is credited - they owe you
+     less, or you owe them more. Same sides as a Sale/Payment (Banam) vs
+     a Purchase/Receipt (Jama) in the party ledger. Stored as DR/CR. */
+  const CONTRA_SIDES = [
+    { value: "DR", label: "Banam (Dr)" },
+    { value: "CR", label: "Jama (Cr)" },
+  ];
+  function sideLabel(direction) {
+    return direction === "DR" ? "Banam (Dr)" : "Jama (Cr)";
+  }
+
   function ContraLegsBuilder({ legs, onAdd, onRemove }) {
     const [partyId, setPartyId] = React.useState("");
-    const [direction, setDirection] = React.useState("DR");
+    const [direction, setDirection] = React.useState("CR");
     const [amount, setAmount] = React.useState("");
 
     const totalDr = legs.filter((l) => l.direction === "DR").reduce((s, l) => s + l.amount, 0);
@@ -135,7 +148,12 @@
       "div",
       { style: { padding: "14px 16px", background: "var(--surface-brand-soft)", border: "1px dashed var(--indigo-100)", borderRadius: "var(--radius-md)", display: "flex", flexDirection: "column", gap: "12px" } },
       h("div", { style: { fontSize: "14px", fontWeight: "var(--fw-semibold)", color: "var(--text-heading)" } }, "Contra legs"),
-      h("div", { style: { fontSize: "12.5px", color: "var(--text-subtle)", marginTop: "-8px" } }, "Add at least two parties/accounts - total Dr must equal total Cr."),
+      h(
+        "div",
+        { style: { fontSize: "12.5px", color: "var(--text-subtle)", marginTop: "-8px", lineHeight: 1.5 } },
+        h("strong", null, "Jama"), " = credit the party's account (they owe you less / you owe them more). ",
+        h("strong", null, "Banam"), " = debit the party's account (they owe you more / you owe them less). Total Jama must equal total Banam."
+      ),
       legs.length
         ? h(
             "table",
@@ -146,7 +164,7 @@
               h(
                 "tr",
                 null,
-                ["Party", "Impact", "Amount", ""].map((label) =>
+                ["Party", "Jama / Banam", "Amount", ""].map((label) =>
                   h("th", { key: label, style: { textAlign: label === "Amount" ? "right" : "left", padding: "6px 8px", color: "var(--text-subtle)", fontWeight: "var(--fw-medium)" } }, label)
                 )
               )
@@ -159,7 +177,7 @@
                   "tr",
                   { key: i, style: { borderTop: "1px solid var(--border-subtle)" } },
                   h("td", { style: { padding: "6px 8px" } }, l.partyName),
-                  h("td", { style: { padding: "6px 8px" } }, h(Badge, { tone: l.direction === "DR" ? "info" : "warn" }, l.direction === "DR" ? "Dr (increase)" : "Cr (decrease)")),
+                  h("td", { style: { padding: "6px 8px" } }, h(Badge, { tone: l.direction === "DR" ? "info" : "warn" }, sideLabel(l.direction))),
                   h("td", { style: { padding: "6px 8px", textAlign: "right" } }, money(l.amount)),
                   h("td", { style: { padding: "6px 8px", textAlign: "right" } }, h(IconButton, { icon: "x", label: "Remove", size: "sm", onClick: () => onRemove(i) }))
                 )
@@ -174,8 +192,8 @@
         h(
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "6px" } },
-          h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" } }, "Impact"),
-          h(Segmented, { value: direction, onChange: setDirection, options: [{ value: "DR", label: "Dr (increase)" }, { value: "CR", label: "Cr (decrease)" }] })
+          h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" } }, "Jama / Banam"),
+          h(Segmented, { value: direction, onChange: setDirection, options: CONTRA_SIDES })
         ),
         h(Input, { label: "Amount", type: "number", step: "0.01", value: amount, onChange: (e) => setAmount(e.target.value), onKeyDown: focusNextOnEnter }),
         h(Button, { type: "button", icon: "plus", onClick: add }, "Add Party")
@@ -183,8 +201,8 @@
       h(
         "div",
         { style: { display: "flex", alignItems: "center", gap: "20px", fontSize: "14px" } },
-        h("span", null, "Total Dr: ", h("strong", { className: "tabular" }, money(totalDr))),
-        h("span", null, "Total Cr: ", h("strong", { className: "tabular" }, money(totalCr))),
+        h("span", null, "Total Jama: ", h("strong", { className: "tabular" }, money(totalCr))),
+        h("span", null, "Total Banam: ", h("strong", { className: "tabular" }, money(totalDr))),
         legs.length > 0
           ? h(Badge, { tone: balanced ? "ok" : "danger" }, balanced ? "Balanced" : "Not balanced yet")
           : null
@@ -202,13 +220,19 @@
   }
 
   function EntryForm() {
-    const [mode, setMode] = React.useState("Cash");
+    // P.editContra is set when opened via ?edit_contra=<voucher_no> - the
+    // same form, locked to Contra mode, prefilled, saving over that voucher
+    const editing = P.editContra;
+    const [mode, setMode] = React.useState(editing ? "Contra" : "Cash");
     const [voucherType, setVoucherType] = React.useState("RECEIPT");
     const [cashAmount, setCashAmount] = React.useState("");
     const [chequeRows, setChequeRows] = React.useState([]);
-    const [contraLegs, setContraLegs] = React.useState([]);
+    const [contraLegs, setContraLegs] = React.useState(
+      editing ? editing.legs.map((l) => ({ partyId: String(l.party_id), partyName: l.party_name, direction: l.direction, amount: l.amount })) : []
+    );
     const isCheque = mode === "Cheque";
     const isContra = mode === "Contra";
+    const contraAction = editing ? urlFor(P.editContraUrlBase, editing.voucher_no) : P.nav.contra;
     const autoType = parseFloat(cashAmount) < 0 ? "Payment" : "Receipt";
 
     function onSubmit(e) {
@@ -225,29 +249,34 @@
           window.alert("Add at least two parties.");
         } else if (Math.abs(totalDr - totalCr) > 0.01) {
           e.preventDefault();
-          window.alert("Total Debit must equal total Credit before saving.");
+          window.alert("Total Jama must equal total Banam before saving.");
         }
       }
     }
 
     return h(
       Card,
-      { title: "New entry" },
+      {
+        title: editing ? "Edit contra entry " + editing.voucher_display : "New entry",
+        actions: editing ? h(Button, { size: "sm", variant: "ghost", onClick: () => (window.location.href = P.nav.recovery) }, "Cancel edit") : undefined,
+      },
       h(
         "form",
-        { method: "post", action: isContra ? P.nav.contra : P.nav.recovery, onSubmit: onSubmit },
+        { method: "post", action: isContra ? contraAction : P.nav.recovery, onSubmit: onSubmit },
         h(CsrfField, null),
         !isContra ? h("input", { type: "hidden", name: "mode", value: mode }) : null,
         h(
           "div",
           { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(160px, 1fr))", gap: "16px" } },
-          h(
-            "div",
-            { style: { display: "flex", flexDirection: "column", gap: "6px" } },
-            h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" } }, "Mode"),
-            h(Segmented, { value: mode, onChange: setMode, options: [{ value: "Cash", label: "Cash" }, { value: "Cheque", label: "Cheque" }, { value: "Contra", label: "Contra" }] })
-          ),
-          h(Input, { label: "Date", type: "date", name: "date", defaultValue: P.today, required: true, onKeyDown: focusNextOnEnter }),
+          editing
+            ? h("div", null)
+            : h(
+                "div",
+                { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+                h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" } }, "Mode"),
+                h(Segmented, { value: mode, onChange: setMode, options: [{ value: "Cash", label: "Cash" }, { value: "Cheque", label: "Cheque" }, { value: "Contra", label: "Contra" }] })
+              ),
+          h(Input, { label: "Date", type: "date", name: "date", defaultValue: editing ? editing.date : P.today, required: true, onKeyDown: focusNextOnEnter }),
           isContra
             ? null
             : h(ComboboxField, {
@@ -262,7 +291,7 @@
               })
         ),
         isContra
-          ? h(Banner, { tone: "info", style: { marginTop: "16px" } }, "An internal balance transfer between 2+ parties/accounts (e.g. Cash to Bank) - no real cash movement, total Dr must equal total Cr. Doesn't appear in the Cash Book.")
+          ? h(Banner, { tone: "info", style: { marginTop: "16px" } }, "A Jama / Banam transfer between 2+ parties/accounts (e.g. Cash to Bank, or one party's balance moved to another). Total Jama must equal total Banam - in the Cash Book the Jama line shows as money in and the Banam line as money out, so the cash balance doesn't change.")
           : null,
         isCheque
           ? h(
@@ -307,10 +336,10 @@
               "div",
               { style: { marginTop: "16px" } },
               h(ContraLegsBuilder, { legs: contraLegs, onAdd: (l) => setContraLegs((rows) => rows.concat([l])), onRemove: (i) => setContraLegs((rows) => rows.filter((_, idx) => idx !== i)) }),
-              h(Input, { label: "Description", name: "description", containerStyle: { marginTop: "16px" } })
+              h(Input, { label: "Description", name: "description", defaultValue: editing ? editing.description : undefined, containerStyle: { marginTop: "16px" } })
             )
           : null,
-        h("div", { style: { marginTop: "20px" } }, h(Button, { type: "submit", icon: "check" }, isContra ? "Save Contra Entry" : "Save Entry"))
+        h("div", { style: { marginTop: "20px" } }, h(Button, { type: "submit", icon: "check" }, editing ? "Save Changes" : isContra ? "Save Contra Entry" : "Save Entry"))
       )
     );
   }
@@ -341,7 +370,7 @@
       { key: "date", label: "Date" },
       {
         key: "type", label: "Type",
-        render: (r) => (r.type === "CONTRA_DR" ? "Contra (Dr)" : r.type === "CONTRA_CR" ? "Contra (Cr)" : r.type === "RECEIPT" ? "Receipt" : "Payment"),
+        render: (r) => (r.type === "CONTRA_DR" ? "Contra · Banam" : r.type === "CONTRA_CR" ? "Contra · Jama" : r.type === "RECEIPT" ? "Receipt" : "Payment"),
       },
       { key: "party", label: "Party", render: (r) => r.party || "—" },
       { key: "mode", label: "Mode" },
@@ -352,10 +381,34 @@
         label: "",
         align: "right",
         render: (r) => {
-          // a contra entry is 2+ paired rows sharing one voucher - print/
-          // edit/delete all assume a single self-contained transaction,
-          // so none of those are offered here (unlike Receipt/Payment)
-          if (r.type === "CONTRA_DR" || r.type === "CONTRA_CR") return null;
+          // a contra entry is 2+ paired rows sharing one voucher number -
+          // edit/delete act on the whole voucher (every leg), not this row
+          if (r.type === "CONTRA_DR" || r.type === "CONTRA_CR") {
+            return h(
+              "div",
+              { style: { display: "flex", justifyContent: "flex-end", gap: "4px" } },
+              P.canEdit
+                ? h(IconButton, {
+                    icon: "pencil", label: "Edit " + r.voucher, size: "sm",
+                    onClick: () => (window.location.href = P.nav.recovery + "?edit_contra=" + r.voucher_no),
+                  })
+                : null,
+              P.isAdmin
+                ? h(
+                    "form",
+                    {
+                      method: "post",
+                      action: urlFor(P.deleteContraUrlBase, r.voucher_no),
+                      onSubmit: (e) => {
+                        if (!window.confirm("Delete this whole contra entry (every line of " + r.voucher + ")?")) e.preventDefault();
+                      },
+                    },
+                    h(CsrfField, null),
+                    h(IconButton, { icon: "trash-2", label: "Delete " + r.voucher, size: "sm", type: "submit" })
+                  )
+                : null
+            );
+          }
           return h(
             "div",
             { style: { display: "flex", justifyContent: "flex-end", gap: "4px" } },

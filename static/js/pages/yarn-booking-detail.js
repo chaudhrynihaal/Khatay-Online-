@@ -47,6 +47,7 @@
       { key: "rate", label: "Rate", numeric: true, align: "right", render: (r) => money(r.rate) },
       { key: "amount", label: "Amount", numeric: true, align: "right", emphasis: true, render: (r) => money(r.amount) },
       { key: "mode", label: "Mode", render: (r) => r.mode || "Cash" },
+      { key: "description", label: "Description", render: (r) => r.description || "—" },
       {
         key: "actions",
         label: "",

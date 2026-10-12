@@ -11,6 +11,7 @@
       {% include "app/_v2_page_data.html" %}
       today: {{ today|tojson }},
       expenses: {{ expenses|tojson }},
+      expenseAccounts: {{ expense_accounts|tojson }},
       capital: {{ {"total_in": capital.total_in, "total_out": capital.total_out, "net_capital": capital.net_capital}|tojson }},
       capitalEntries: {{ capital_entries|tojson }},
       savedVoucher: {{ saved_voucher|tojson }},

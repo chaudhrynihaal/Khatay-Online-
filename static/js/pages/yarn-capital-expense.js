@@ -36,7 +36,14 @@
           "div",
           { style: { display: "grid", gridTemplateColumns: "repeat(4, minmax(140px, 1fr))", gap: "16px" } },
           h(Input, { label: "Date", type: "date", name: "date", defaultValue: P.today, required: true }),
-          h(Select, { label: "Category", name: "category", options: ["Home", "Office", "Zakat"], defaultValue: "Home" }),
+          h(Select, {
+            label: "Category",
+            name: "category",
+            // built-in heads, then every Expense-type account opened on
+            // the Parties page
+            options: ["Home", "Office", "Zakat"].concat((P.expenseAccounts || []).map((a) => ({ value: "account:" + a.id, label: a.name }))),
+            defaultValue: "Home",
+          }),
           h(Input, { label: "Amount", name: "amount", type: "number", step: "0.01", required: true }),
           h(Input, { label: "Description", name: "description" })
         ),

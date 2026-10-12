@@ -315,6 +315,13 @@ def generate_cash_book_pdf(date_from, date_to, output_path=None):
 # =======================================================================
 # 2. PARTY LEDGER
 # =======================================================================
+LEDGER_TYPE_LABELS = {
+    "SALE": "Sale", "PURCHASE": "Purchase", "RECEIPT": "Receipt", "PAYMENT": "Payment",
+    "EXPENSE": "Expense", "CAPITAL_IN": "Capital In", "CAPITAL_OUT": "Capital Out",
+    "CONTRA_DR": "Contra Banam", "CONTRA_CR": "Contra Jama",
+}
+
+
 def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_path=None):
     """
     Prints the full running-balance ledger for one party (all voucher
@@ -335,7 +342,7 @@ def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_pat
         SELECT t.date, t.voucher_type, t.voucher_no, t.do_no, q.name, t.qty, t.amount, t.description
         FROM transactions t
         LEFT JOIN quality q ON q.id = t.quality_id
-        WHERE t.party_id = ?
+        WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE'
     """
     params = [party_id]
     if date_from and date_to:
@@ -365,7 +372,8 @@ def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_pat
                                ParagraphStyle("Info", parent=styles["Normal"], fontSize=9)))
         flow.append(Spacer(1, 3 * mm))
 
-    table_data = [["Date", "Reference", "Voucher", "D.O. #", "Item", "Qty", "Debit", "Credit", "Balance"]]
+    table_data = [["Date", "Reference", "Type", "D.O. #", "Item", "Qty", "Debit", "Credit", "Balance"]]
+    ref_style = ParagraphStyle("LedgerRef", parent=styles["Normal"], fontSize=8, leading=9.5)
     balance = opening_balance or 0.0
     table_data.append(["Opening Balance", "", "", "", "", "", "", "", fmt_amount(balance)])
 
@@ -388,7 +396,8 @@ def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_pat
             balance -= amount
             total_credit += amount
         table_data.append([
-            fmt_date(t_date), ref, v_type, do_no or "-", item_name or "-",
+            fmt_date(t_date), Paragraph(ref, ref_style), LEDGER_TYPE_LABELS.get(v_type, v_type),
+            Paragraph(do_no or "-", ref_style), Paragraph(item_name or "-", ref_style),
             f"{qty:g}" if qty else "-",
             fmt_amount(debit) if debit else "", fmt_amount(credit) if credit else "",
             fmt_amount(balance),
@@ -396,7 +405,9 @@ def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_pat
 
     table_data.append(["", "", "", "", "", "TOTAL", fmt_amount(total_debit), fmt_amount(total_credit), fmt_amount(balance)])
 
-    col_widths = [18 * mm, 20 * mm, 16 * mm, 18 * mm, 28 * mm, 12 * mm, 20 * mm, 20 * mm, 22 * mm]
+    # Reference gets the widest text column so a full voucher/opening
+    # reference fits without being cut off
+    col_widths = [18 * mm, 30 * mm, 18 * mm, 16 * mm, 22 * mm, 12 * mm, 20 * mm, 20 * mm, 22 * mm]
     tbl = Table(table_data, colWidths=col_widths, repeatRows=1)
     tbl.setStyle(_standard_table_style())
     tbl.setStyle(TableStyle([
@@ -652,6 +663,38 @@ def generate_stock_report_pdf(with_value=True, output_path=None):
     if output_path is None:
         suffix = "" if with_value else "_NoValue"
         output_path = os.path.join(_default_output_dir(), f"StockReport{suffix}.pdf")
+    return _build_pdf(output_path, flow)
+
+
+def generate_stock_ledger_pdf(date_from, date_to, output_path=None):
+    """Stock ledger by count - per item: opening qty, qty in
+    (purchased), qty out (sold), closing qty for the period. Quantities
+    only, no values (see db.get_stock_ledger_by_count)."""
+    rows = _db_module.get_stock_ledger_by_count(date_from, date_to)
+    rows = [r for r in rows if any(abs(r[k]) > 1e-9 for k in ("opening", "qty_in", "qty_out", "closing"))]
+
+    table_data = [["Item / Quality", "Area", "Opening Qty", "In (Purchased)", "Out (Sold)", "Closing Qty"]]
+    totals = {"opening": 0.0, "qty_in": 0.0, "qty_out": 0.0, "closing": 0.0}
+    for r in rows:
+        for k in totals:
+            totals[k] += r[k]
+        table_data.append([r["name"], r["area"] or "-", f"{r['opening']:g}", f"{r['qty_in']:g}",
+                           f"{r['qty_out']:g}", f"{r['closing']:g}"])
+    table_data.append(["", "TOTAL", f"{totals['opening']:g}", f"{totals['qty_in']:g}",
+                       f"{totals['qty_out']:g}", f"{totals['closing']:g}"])
+
+    flow = _header_flowables("Stock Ledger (by count)", f"{fmt_date(date_from)} to {fmt_date(date_to)}")
+    tbl = Table(table_data, colWidths=[50 * mm, 26 * mm, 25 * mm, 27 * mm, 25 * mm, 25 * mm], repeatRows=1)
+    tbl.setStyle(_standard_table_style())
+    tbl.setStyle(TableStyle([
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+    ]))
+    flow.append(tbl)
+    flow.extend(_footer_flowables())
+
+    if output_path is None:
+        output_path = os.path.join(_default_output_dir(), f"StockLedger_{date_from}_to_{date_to}.pdf")
     return _build_pdf(output_path, flow)
 
 
@@ -943,8 +986,10 @@ def generate_profit_report_pdf(date_from, date_to, output_path=None):
         ["Gross Profit (Sales − COGS)", fmt_amount(profit["gross_profit"])],
         ["Home Expense", fmt_amount(profit["home_expense"])],
         ["Office Expense", fmt_amount(profit["office_expense"])],
-        ["Net Profit", fmt_amount(profit["net_profit"])],
     ]
+    for e in profit.get("other_expenses", []):
+        profit_data.append([e["name"], fmt_amount(e["amount"])])
+    profit_data.append(["Net Profit", fmt_amount(profit["net_profit"])])
     tbl = Table(profit_data, colWidths=[100 * mm, 60 * mm])
     tbl.setStyle(TableStyle([
         ("FONTSIZE", (0, 0), (-1, -1), 10),
@@ -953,9 +998,9 @@ def generate_profit_report_pdf(date_from, date_to, output_path=None):
         ("LINEBELOW", (0, 4), (-1, 4), 0.5, colors.grey),
         ("LINEABOVE", (0, 5), (-1, 5), 1, colors.black),
         ("FONTNAME", (0, 5), (-1, 5), "Helvetica-Bold"),
-        ("LINEABOVE", (0, 8), (-1, 8), 1, colors.black),
-        ("FONTNAME", (0, 8), (-1, 8), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 8), (-1, 8), 11),
+        ("LINEABOVE", (0, -1), (-1, -1), 1, colors.black),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, -1), (-1, -1), 11),
     ]))
     flow.append(tbl)
 

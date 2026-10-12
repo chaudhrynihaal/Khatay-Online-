@@ -28,7 +28,7 @@
 
   function columns() {
     return [
-      { key: "voucher_display", label: "Inv # / Party", emphasis: true },
+      { key: "voucher_display", label: "Inv # / Party", emphasis: true, render: (r) => h("span", { style: { whiteSpace: "nowrap" } }, r.voucher_display) },
       { key: "date", label: "Date" },
       { key: "do_no", label: "D.O.#", render: (r) => r.do_no || "—" },
       { key: "item_name", label: "Item", render: (r) => r.item_name || "—" },
