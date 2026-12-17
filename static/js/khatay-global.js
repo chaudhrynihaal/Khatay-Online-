@@ -57,7 +57,8 @@
     var tag = t.tagName;
     if (tag === "BUTTON" || tag === "A") return;                 // Enter on a button = press it (Save/Receive saves)
     if (t.hasAttribute("data-combobox")) return;                  // Combobox confirms its own pick, then advances
-    if (tag === "INPUT" && !TEXTLIKE.test(t.type)) return;       // checkboxes, radios, files...
+    if (tag === "INPUT" && !TEXTLIKE.test(t.type) && !/^(checkbox|radio)$/i.test(t.type)) return;  // files, ranges...
+    // (Enter on a checkbox/radio never toggles it, so it just moves on like any other field)
     if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return;
     var form = t.form;
     if (!form) return;

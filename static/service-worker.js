@@ -16,7 +16,7 @@
  * simply fails the way it always would have.
  */
 
-const CACHE_VERSION = "khatay-shell-v1";
+const CACHE_VERSION = "khatay-shell-v2";
 
 const PRECACHE_URLS = [
   "/theme.css",
@@ -70,6 +70,11 @@ self.addEventListener("fetch", (event) => {
     );
     return;
   }
+
+  // Live data is never served from a cache: report APIs, PDF/Excel exports,
+  // voucher prints and every other dynamic GET go straight to the network, so
+  // a figure can never be a stale copy of an earlier answer.
+  if (!url.pathname.startsWith("/static/") && url.pathname !== "/theme.css") return;
 
   // Static assets and the theme stylesheet: serve from cache instantly
   // if we have it, but always refresh the cache in the background so a

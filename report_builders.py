@@ -151,7 +151,8 @@ def get_outstanding_do(as_of=None, hide_zero=True):
                             "name_ur": i.get("name_ur") or urdu.to_urdu(r["party_name"]),
                             "phone": i.get("phone") or None, "lines": []}
         is_opening = r["voucher_no"] is None
-        ref = r["voucher_display"] if is_opening else ("DO " + (r["do_no"] or str(r["voucher_no"])))
+        do = (r["do_no"] or str(r["voucher_no"])).strip()
+        ref = r["voucher_display"] if is_opening else (do if do.upper().startswith("DO") else "DO " + do)
         base = booking_rate.get(r.get("txn_id")) or std_rate.get(r.get("quality_id")) or None
         rate_diff = round(r["rate"] - base, 2) if (r["rate"] and base) else None
         parties[pid]["lines"].append({

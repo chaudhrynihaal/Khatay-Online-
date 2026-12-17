@@ -441,6 +441,15 @@ def pwa_manifest():
     return resp
 
 
+@app.after_request
+def _no_store_for_live_data(resp):
+    """Report APIs and file exports are live figures - never cacheable."""
+    p = request.path
+    if p.startswith("/api/") or p.startswith("/reports/pdf/") or p.startswith("/reports/excel/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.route("/service-worker.js")
 def pwa_service_worker():
     """Served at the root path (not /static/service-worker.js) so its
