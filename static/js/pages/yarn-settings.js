@@ -1,6 +1,6 @@
 /* Settings - wired to app.py's company_settings() route. One real
-   multipart <form> covering four sections (Company, Color theme,
-   Opening Cash Balance, Daily Email Reports) exactly like the old
+   multipart <form> covering three sections (Company, Color theme,
+   Daily Email Reports; Opening Cash now lives on the Cash Book) exactly like the old
    page - the color theme still matters even though the new UI doesn't
    use it: pdf_export.py/voucher_print.py read it for every printed
    invoice/voucher's color scheme. */
@@ -67,6 +67,7 @@
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "16px" } },
           h(Input, { label: "Company name (shown on every report and invoice)", name: "company_name", defaultValue: P.settingsCompanyName, containerStyle: { maxWidth: 360 } }),
+          h(Input, { label: "Branch name (printed on the Outstanding D.O report, e.g. FAISAL ABAD)", name: "branch_name", defaultValue: P.branchName, containerStyle: { maxWidth: 360 } }),
           h(Input, { label: "Warehouse address (printed on sale/purchase D.O. slips)", name: "warehouse_address", defaultValue: P.warehouseAddress, placeholder: "e.g. Plot 12, Industrial Area, Faisalabad", containerStyle: { maxWidth: 480 } }),
           h(
             "div",
@@ -78,17 +79,6 @@
         )
       ),
       h(ThemeSwatches),
-      h(
-        Card,
-        { title: "Opening Cash Balance" },
-        h(Banner, { tone: "info", style: { marginBottom: "16px" } }, "Cash-in-hand as of a starting date - the Cash Book adds every transaction from that date onward on top of it."),
-        h(
-          "div",
-          { style: { display: "grid", gridTemplateColumns: "repeat(2, minmax(160px, 1fr))", gap: "16px" } },
-          h(Input, { label: "Amount", name: "opening_cash_balance", type: "number", step: "0.01", defaultValue: P.openingCashBalance }),
-          h(Input, { label: "As of date", name: "opening_cash_date", type: "date", defaultValue: P.openingCashDate })
-        )
-      ),
       h(
         Card,
         { title: "Daily Email Reports" },

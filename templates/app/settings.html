@@ -12,8 +12,7 @@
       settingsCompanyName: {{ company_name|tojson }},
       theme: {{ theme|tojson }},
       themes: {{ themes|tojson }},
-      openingCashBalance: {{ opening_cash_balance|tojson }},
-      openingCashDate: {{ opening_cash_date|tojson }},
+      branchName: {{ branch_name|tojson }},
       warehouseAddress: {{ warehouse_address|tojson }},
       notificationEmail: {{ notification_email|tojson }},
       logoUrl: {{ (url_for('company_logo', filename=logo_filename) if logo_filename else None)|tojson }}

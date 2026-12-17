@@ -10,6 +10,16 @@
     window.__PAGE__ = {
       {% include "app/_v2_page_data.html" %}
       asOf: {{ as_of|tojson }},
+      city: {{ city|tojson }},
+      sort: {{ sort|tojson }},
+      cities: {{ cities|tojson }},
+      view: {{ view|tojson }},
+      hideZero: {{ hide_zero|tojson }},
+      doData: {{ do_data|tojson }},
+      doPdfUrl: {{ url_for('report_pdf', report_name='outstanding_do')|tojson }},
+      ledgerUrlBase: {{ url_for('report_ledger')|tojson }},
+      voucherUrlBase: {{ url_for('print_voucher', transaction_id=0)|tojson }},
+      cityTotals: {{ city_totals|tojson }},
       groups: {{ groups|tojson }},
       total: {{ total|tojson }},
       overdue: {{ overdue|tojson }},

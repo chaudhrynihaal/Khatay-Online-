@@ -170,6 +170,36 @@ def init_db():
     if "brokerage_rate" not in existing_party_cols:
         cur.execute("ALTER TABLE parties ADD COLUMN brokerage_rate REAL")
         conn.commit()
+    if "name_ur" not in existing_party_cols:
+        cur.execute("ALTER TABLE parties ADD COLUMN name_ur TEXT")
+        conn.commit()
+    try:
+        import urdu as _urdu
+        cur.execute("SELECT id, name FROM parties WHERE name_ur IS NULL OR name_ur = ''")
+        for pid_, nm_ in cur.fetchall():
+            cur.execute("UPDATE parties SET name_ur = ? WHERE id = ?", (_urdu.to_urdu(nm_), pid_))
+        conn.commit()
+    except Exception:
+        pass
+
+    # --- edit/delete history for entries (who, when, old and new values).
+    # A deleted entry is removed from the live tables (so every report and
+    # balance drops it at once) but its full row is kept here. ---
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS entry_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            user_name TEXT,
+            action TEXT NOT NULL,
+            transaction_id INTEGER,
+            voucher_type TEXT,
+            voucher_display TEXT,
+            entry_date TEXT,
+            old_values TEXT,
+            new_values TEXT
+        )
+    """)
+    conn.commit()
 
     # --- multi-cheque support: a Receipt or Payment voucher can list
     # several cheques (each with its own bank/cheque number/amount)
@@ -963,13 +993,13 @@ def _fifo_aging(invoice_voucher_type, settling_voucher_type, as_of_date=None):
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
-        "SELECT id, name, opening_balance, created_at, phone FROM parties "
+        "SELECT id, name, opening_balance, created_at, phone, city FROM parties "
         "WHERE is_gl = 0 AND party_type NOT IN ('Expense', 'Bank', 'Broker') ORDER BY name"
     )
     parties = cur.fetchall()
 
     results = []
-    for party_id, party_name, opening_balance, created_at, party_phone in parties:
+    for party_id, party_name, opening_balance, created_at, party_phone, party_city in parties:
         cur.execute(
             """SELECT id, voucher_no, date, voucher_type, do_no, quality_id, qty, rate, amount, credit_days
                FROM transactions
@@ -1061,6 +1091,8 @@ def _fifo_aging(invoice_voucher_type, settling_voucher_type, as_of_date=None):
             item_display = item_names.get(inv["quality_id"], "-") if inv["quality_id"] else (inv.get("opening_item_name") or "-")
             results.append({
                 "party_id": party_id, "party_name": party_name, "party_phone": party_phone,
+                "party_city": (party_city or "").strip(),
+                "txn_id": inv["id"], "quality_id": inv["quality_id"],
                 "voucher_no": inv["voucher_no"], "voucher_display": voucher_str_no,
                 "date": inv["date"], "do_no": inv["do_no"],
                 "item_name": item_display,
@@ -1073,6 +1105,229 @@ def _fifo_aging(invoice_voucher_type, settling_voucher_type, as_of_date=None):
     conn.close()
     results.sort(key=lambda r: (r["party_name"], r["date"]))
     return results
+
+
+# ---------------------------------------------------------------------
+# Entry history (audit), safe delete, edit with receipt/payment sign
+# conversion, and booking quantity sync.
+# ---------------------------------------------------------------------
+import json as _json
+
+
+def _txn_snapshot(cur, transaction_id):
+    cur.execute("SELECT * FROM transactions WHERE id = ?", (transaction_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    snap = dict(zip([d[0] for d in cur.description], row))
+    snap.pop("signature_data", None)  # big base64 blob - not useful in a log
+    cur.execute("SELECT date, bank, cheque_no, amount FROM transaction_cheques WHERE transaction_id = ? ORDER BY id",
+                (transaction_id,))
+    cheques = [dict(zip(("date", "bank", "cheque_no", "amount"), r)) for r in cur.fetchall()]
+    if cheques:
+        snap["cheques"] = cheques
+    return snap
+
+
+def _write_audit(cur, user_name, action, old, new):
+    base = new or old or {}
+    vt = base.get("voucher_type")
+    cur.execute(
+        """INSERT INTO entry_audit (at, user_name, action, transaction_id, voucher_type, voucher_display,
+                                    entry_date, old_values, new_values) VALUES (?,?,?,?,?,?,?,?,?)""",
+        (now_iso(), user_name or "", action, base.get("id"), vt,
+         format_voucher_no(vt, base.get("voucher_no")) if vt else "", base.get("date"),
+         _json.dumps(old, default=str) if old else None, _json.dumps(new, default=str) if new else None),
+    )
+
+
+def sync_booking(booking_id, conn=None):
+    """Recompute a booking's delivered quantity/status from the sales or
+    purchases actually linked to it - call after any delivery is edited
+    or deleted so the remaining quantity is always right."""
+    if not booking_id:
+        return
+    owns = conn is None
+    if owns:
+        conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT qty, status FROM bookings WHERE id = ?", (booking_id,))
+    b = cur.fetchone()
+    if b:
+        cur.execute("SELECT COALESCE(SUM(qty), 0) FROM transactions WHERE booking_id = ?", (booking_id,))
+        delivered = cur.fetchone()[0] or 0.0
+        status = b[1]
+        if status != "Cancelled":
+            status = "Delivered" if delivered >= (b[0] or 0) - 1e-9 and delivered > 0 else "Open"
+        cur.execute("UPDATE bookings SET delivered_qty = ?, status = ? WHERE id = ?", (delivered, status, booking_id))
+    if owns:
+        conn.commit()
+        conn.close()
+
+
+def delete_transaction_logged(transaction_id, user_name):
+    """Delete one entry (with its cheque lines), keeping a full copy in
+    the history. Returns the snapshot, or None if it doesn't exist."""
+    conn = get_connection()
+    cur = conn.cursor()
+    snap = _txn_snapshot(cur, transaction_id)
+    if not snap:
+        conn.close()
+        return None
+    _write_audit(cur, user_name, "deleted", snap, None)
+    cur.execute("DELETE FROM transaction_cheques WHERE transaction_id = ?", (transaction_id,))
+    cur.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
+    sync_booking(snap.get("booking_id"), conn)
+    conn.commit()
+    conn.close()
+    return snap
+
+
+def update_transaction_logged(transaction_id, user_name, fields):
+    """Apply `fields` (column -> value) to an entry and log old/new.
+
+    Receipt/Payment special rule: pass fields['signed_amount'] and the
+    entry type follows the sign (positive = RECEIPT, negative = PAYMENT);
+    when the type flips the voucher number is re-issued in the new
+    series (PAY-000007 -> RCPT-000012). Returns (old, new) snapshots."""
+    conn = get_connection()
+    cur = conn.cursor()
+    old = _txn_snapshot(cur, transaction_id)
+    if not old:
+        conn.close()
+        return None, None
+    fields = dict(fields)
+    if "signed_amount" in fields and old["voucher_type"] in ("RECEIPT", "PAYMENT"):
+        signed = float(fields.pop("signed_amount"))
+        new_type = "RECEIPT" if signed > 0 else "PAYMENT"
+        fields["amount"] = abs(signed)
+        if new_type != old["voucher_type"]:
+            fields["voucher_type"] = new_type
+            fields["voucher_no"] = get_next_voucher_no(new_type, conn)
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    cur.execute(f"UPDATE transactions SET {cols} WHERE id = ?", (*fields.values(), transaction_id))
+    new = _txn_snapshot(cur, transaction_id)
+    _write_audit(cur, user_name, "edited", old, new)
+    sync_booking(new.get("booking_id"), conn)
+    conn.commit()
+    conn.close()
+    return old, new
+
+
+def get_entry_audit(date_from=None, date_to=None, user=None, entry_type=None, limit=1000):
+    conn = get_connection()
+    cur = conn.cursor()
+    q = "SELECT id, at, user_name, action, transaction_id, voucher_type, voucher_display, entry_date, old_values, new_values FROM entry_audit WHERE 1=1"
+    p = []
+    if date_from:
+        q += " AND substr(at,1,10) >= ?"; p.append(date_from)
+    if date_to:
+        q += " AND substr(at,1,10) <= ?"; p.append(date_to)
+    if user:
+        q += " AND user_name = ?"; p.append(user)
+    if entry_type:
+        q += " AND voucher_type = ?"; p.append(entry_type)
+    q += " ORDER BY id DESC LIMIT ?"
+    p.append(limit)
+    cur.execute(q, p)
+    rows = []
+    for r in cur.fetchall():
+        old = _json.loads(r[8]) if r[8] else None
+        new = _json.loads(r[9]) if r[9] else None
+        changes = []
+        if old and new:
+            for k in sorted(set(old) | set(new)):
+                if old.get(k) != new.get(k):
+                    changes.append({"field": k, "old": old.get(k), "new": new.get(k)})
+        rows.append({"id": r[0], "at": r[1], "user": r[2], "action": r[3], "transaction_id": r[4],
+                     "voucher_type": r[5], "voucher": r[6], "entry_date": r[7],
+                     "old": old, "new": new, "changes": changes})
+    cur.execute("SELECT DISTINCT user_name FROM entry_audit ORDER BY user_name")
+    users = [x[0] for x in cur.fetchall() if x[0]]
+    conn.close()
+    return rows, users
+
+
+
+NO_CITY_LABEL = "City not set"
+SORT_OPTIONS = ("num_asc", "num_desc", "alpha_asc", "alpha_desc")
+
+
+def apply_aging_view(rows, city=None, sort=None, group_by_city=False):
+    """Shape raw aging rows for the Receivable/Payable ledgers (screen,
+    PDF and Excel all share this so they always agree).
+
+    city: None/""/"all" = every city; NO_CITY_LABEL = parties with no
+          city saved; otherwise a case-insensitive exact city match.
+    sort: num_asc / num_desc (by each party's outstanding total) or
+          alpha_asc / alpha_desc (by party name). Default alpha_asc.
+    group_by_city: also nest the party groups under their city.
+
+    Returns {"groups": [party groups], "cities": [{"city", "total",
+    "overdue", "groups"}], "total", "overdue"}. Each party group is
+    {"party_id", "party_name", "party_phone", "party_city", "rows",
+    "subtotal", "overdue"}. "cities" is always filled (alphabetical,
+    "City not set" last) so per-city totals can be shown regardless.
+    """
+    want = (city or "").strip()
+    if want.lower() in ("", "all"):
+        want = ""
+    sort = sort if sort in SORT_OPTIONS else "alpha_asc"
+
+    by_party, order = {}, []
+    for r in rows:
+        r_city = r.get("party_city") or NO_CITY_LABEL
+        if want and r_city.lower() != want.lower():
+            continue
+        if r["party_id"] not in by_party:
+            by_party[r["party_id"]] = []
+            order.append(r["party_id"])
+        by_party[r["party_id"]].append(r)
+
+    def party_group(pid):
+        rs = by_party[pid]
+        return {
+            "party_id": pid, "party_name": rs[0]["party_name"], "party_phone": rs[0]["party_phone"],
+            "party_city": rs[0].get("party_city") or NO_CITY_LABEL, "rows": rs,
+            "subtotal": sum(x["outstanding"] for x in rs),
+            "overdue": sum(x["outstanding"] for x in rs if x["is_overdue"]),
+        }
+
+    def sort_groups(gs):
+        if sort.startswith("num"):
+            return sorted(gs, key=lambda g: (g["subtotal"], g["party_name"].lower()), reverse=(sort == "num_desc"))
+        return sorted(gs, key=lambda g: g["party_name"].lower(), reverse=(sort == "alpha_desc"))
+
+    groups = [party_group(pid) for pid in order]
+    cities = {}
+    for g in groups:
+        cities.setdefault(g["party_city"], []).append(g)
+    city_list = []
+    for name in sorted(cities, key=lambda c: (c == NO_CITY_LABEL, c.lower())):
+        gs = sort_groups(cities[name])
+        city_list.append({"city": name, "groups": gs, "total": sum(g["subtotal"] for g in gs),
+                          "overdue": sum(g["overdue"] for g in gs)})
+    if group_by_city:
+        groups = [g for c in city_list for g in c["groups"]]
+    else:
+        groups = sort_groups(groups)
+    return {"groups": groups, "cities": city_list,
+            "total": sum(g["subtotal"] for g in groups),
+            "overdue": sum(g["overdue"] for g in groups)}
+
+
+def list_party_cities():
+    """Distinct cities saved on parties (plus NO_CITY_LABEL when any
+    party has none) - feeds the city filter dropdown."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT DISTINCT TRIM(city) FROM parties WHERE is_gl = 0 AND party_type NOT IN ('Expense','Bank','Broker')")
+    vals = [r[0] for r in cur.fetchall()]
+    conn.close()
+    cities = sorted({v for v in vals if v}, key=str.lower)
+    if any(not v for v in vals):
+        cities.append(NO_CITY_LABEL)
+    return cities
 
 
 def get_receivable_aging(as_of_date=None):

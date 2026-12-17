@@ -102,10 +102,10 @@ def _save(wb, filename):
     return output_path
 
 
-def _aging_excel(aging_rows, title, filename, output_path=None):
+def _aging_excel(aging_rows, title, filename, output_path=None, by_city=False):
     wb, ws = _new_workbook(title)
     row = _write_title(ws, title, f"as of {date_cls.today().isoformat()}")
-    headers = ["Party", "Inv #", "Date", "D.O.#", "Item", "Qty", "Rate", "Outstanding",
+    headers = ["Party", "City", "Inv #", "Date", "D.O.#", "Item", "Qty", "Rate", "Outstanding",
                "Credit Days", "Due Date", "Status"]
     _write_header_row(ws, row, headers)
     row += 1
@@ -114,21 +114,32 @@ def _aging_excel(aging_rows, title, filename, output_path=None):
     for r in aging_rows:
         status = (f"Overdue by {r['days']}d" if r["is_overdue"]
                   else "Due today" if r["status"] == "Due today" else f"Not due ({r['days']}d)")
-        ws.append([r["party_name"], r.get("voucher_display", ""), r["date"], r["do_no"] or "",
+        ws.append([r["party_name"], r.get("party_city") or "City not set", r.get("voucher_display", ""), r["date"], r["do_no"] or "",
                    r["item_name"] or "", r["qty"] or "", r["rate"] or "", r["outstanding"],
                    r["credit_days"], r["due_date"] or "", status])
         grand_total += r["outstanding"]
         if r["is_overdue"]:
             for c in range(1, len(headers) + 1):
                 ws.cell(row=ws.max_row, column=c).font = Font(color="DC2626")
+        ws.cell(row=ws.max_row, column=9).number_format = MONEY_FORMAT
         ws.cell(row=ws.max_row, column=8).number_format = MONEY_FORMAT
-        ws.cell(row=ws.max_row, column=7).number_format = MONEY_FORMAT
 
     ws.append([])
-    ws.append(["", "", "", "", "", "", "GRAND TOTAL", grand_total])
-    ws.cell(row=ws.max_row, column=7).font = BOLD
+    ws.append(["", "", "", "", "", "", "", "GRAND TOTAL", grand_total])
     ws.cell(row=ws.max_row, column=8).font = BOLD
-    ws.cell(row=ws.max_row, column=8).number_format = MONEY_FORMAT
+    ws.cell(row=ws.max_row, column=9).font = BOLD
+    ws.cell(row=ws.max_row, column=9).number_format = MONEY_FORMAT
+    if by_city:
+        ws.append([])
+        ws.append(["City totals"])
+        ws.cell(row=ws.max_row, column=1).font = BOLD
+        totals = {}
+        for r in aging_rows:
+            c = r.get("party_city") or "City not set"
+            totals[c] = totals.get(c, 0.0) + r["outstanding"]
+        for c, t in totals.items():
+            ws.append([c, "", "", "", "", "", "", "", t])
+            ws.cell(row=ws.max_row, column=9).number_format = MONEY_FORMAT
 
     _autosize(ws, len(headers))
     if output_path is None:
@@ -138,14 +149,19 @@ def _aging_excel(aging_rows, title, filename, output_path=None):
     return output_path
 
 
-def generate_receivable_excel(as_of_date=None, output_path=None):
-    aging = _db_module.get_receivable_aging(as_of_date)
-    return _aging_excel(aging, "Receivable Ledger", "ReceivableLedger.xlsx", output_path)
+def _view_rows(aging, city, sort, by_city):
+    view = _db_module.apply_aging_view(aging, city=city, sort=sort, group_by_city=by_city)
+    return [r for g in view["groups"] for r in g["rows"]]
 
 
-def generate_payable_excel(as_of_date=None, output_path=None):
-    aging = _db_module.get_payable_aging(as_of_date)
-    return _aging_excel(aging, "Payable Ledger", "PayableLedger.xlsx", output_path)
+def generate_receivable_excel(as_of_date=None, output_path=None, city=None, sort=None, by_city=False):
+    aging = _view_rows(_db_module.get_receivable_aging(as_of_date), city, sort, by_city)
+    return _aging_excel(aging, "Receivable Ledger", "ReceivableLedger.xlsx", output_path, by_city)
+
+
+def generate_payable_excel(as_of_date=None, output_path=None, city=None, sort=None, by_city=False):
+    aging = _view_rows(_db_module.get_payable_aging(as_of_date), city, sort, by_city)
+    return _aging_excel(aging, "Payable Ledger", "PayableLedger.xlsx", output_path, by_city)
 
 
 def generate_cashbook_excel(date_from, date_to, output_path=None):
@@ -458,6 +474,38 @@ def generate_brokerage_excel(broker_party_id=None, output_path=None):
     _autosize(ws, len(headers))
     if output_path is None:
         output_path = _save(wb, "BrokerageReport.xlsx")
+    else:
+        wb.save(output_path)
+    return output_path
+
+
+def generate_daily_cashbook_excel(book, output_path=None):
+    wb, ws = _new_workbook("Daily Cash Book")
+    row = _write_title(ws, f"DAILY CASH BOOK - {book['company']}", f"{book['report_date']} ({book['weekday']})")
+    ws.append(["Opening Balance", "", "", "", "", "", "", book["opening_balance"]])
+    ws.cell(row=ws.max_row, column=1).font = BOLD
+    ws.cell(row=ws.max_row, column=8).number_format = MONEY_FORMAT
+    headers = ["D.O", "Name", "Quality", "Qty", "Rate", "Debit", "Credit", "Detail", "Days"]
+    _write_header_row(ws, ws.max_row + 1, headers)
+    for sec in book["sections"]:
+        title = sec["title"] if sec["code"] == "EXP" else f"{sec['code']}-{sec['title']}"
+        ws.append([title]); ws.cell(row=ws.max_row, column=1).font = BOLD
+        for e in sec["entries"]:
+            ws.append([e["ref"], e["name"], e["quality"], e["qty"], e["rate"], e["debit"], e["credit"], e["detail"], e["days"]])
+            for c in (6, 7):
+                ws.cell(row=ws.max_row, column=c).number_format = MONEY_FORMAT
+        ws.append(["", "", "", "", "", "", "Section total", sec["total"]])
+        ws.cell(row=ws.max_row, column=7).font = BOLD
+        ws.cell(row=ws.max_row, column=8).font = BOLD
+        ws.cell(row=ws.max_row, column=8).number_format = MONEY_FORMAT
+    s = book["summary"]
+    ws.append([])
+    ws.append(["Date", book["report_date"], "Cheque", s["cheque"] or 0, "Net Cash", s["net_cash"], "Total", s["total"]])
+    for c in range(1, 9):
+        ws.cell(row=ws.max_row, column=c).font = BOLD
+    _autosize(ws, len(headers))
+    if output_path is None:
+        output_path = _save(wb, "DailyCashBook.xlsx")
     else:
         wb.save(output_path)
     return output_path

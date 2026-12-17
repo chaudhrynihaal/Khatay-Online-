@@ -10,6 +10,10 @@
     window.__PAGE__ = {
       {% include "app/_v2_page_data.html" %}
       asOf: {{ as_of|tojson }},
+      city: {{ city|tojson }},
+      sort: {{ sort|tojson }},
+      cities: {{ cities|tojson }},
+      cityTotals: {{ city_totals|tojson }},
       groups: {{ groups|tojson }},
       total: {{ total|tojson }},
       overdue: {{ overdue|tojson }},

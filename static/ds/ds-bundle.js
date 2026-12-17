@@ -1408,6 +1408,7 @@ function Combobox({
   const [open, setOpen] = React.useState(defaultOpen);
   const [query, setQuery] = React.useState(defaultQuery);
   const [menuRect, setMenuRect] = React.useState(null);
+  const [hi, setHi] = React.useState(0);
   const rootRef = React.useRef(null);
   const menuRef = React.useRef(null);
   const uid = id || React.useMemo(() => 'cb-' + Math.random().toString(36).slice(2, 8), []);
@@ -1451,6 +1452,48 @@ function Combobox({
     setOpen(false);
     setQuery('');
   };
+  React.useEffect(() => setHi(0), [query, open]);
+  const closeMenu = () => {
+    setOpen(false);
+    setQuery('');
+  };
+  const advance = fromEl => {
+    // after the menu closes, move on to the next field (Enter = next field)
+    setTimeout(() => {
+      // the search input is gone once the menu closes - advance from the stable wrapper
+      const anchor = rootRef.current && (rootRef.current.querySelector('[data-combobox-field]') || rootRef.current);
+      if (window.KhatayFocusNext && anchor) window.KhatayFocusNext(anchor, rootRef.current);
+    }, 0);
+  };
+  // Keyboard: Up/Down highlight, Enter confirms the highlighted match and
+  // moves to the next field, Esc/Tab close the menu.
+  const onInputKeyDown = e => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHi(i => Math.min(i + 1, Math.max(filtered.length - 1, 0)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHi(i => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const pick = filtered[hi] || filtered[0];
+      if (pick && (trimmed || !selected)) {
+        onChange && onChange(pick.value);
+        closeMenu();
+        advance(e.currentTarget);
+      } else if (!pick && showCreate) {
+        handleCreate();
+      } else if (selected && !trimmed) {
+        closeMenu();
+        advance(e.currentTarget);
+      }
+    } else if (e.key === 'Escape') {
+      closeMenu();
+    } else if (e.key === 'Tab') {
+      closeMenu();
+    }
+  };
   const rowCount = filtered.length + (showCreate ? 1 : 0);
   const scrollable = rowCount > 6;
   return /*#__PURE__*/React.createElement("div", {
@@ -1476,6 +1519,11 @@ function Combobox({
     }
   }, " *") : null) : null, /*#__PURE__*/React.createElement("div", {
     onClick: () => !disabled && setOpen(true),
+    tabIndex: open || disabled ? -1 : 0,
+    'data-combobox-field': '1',
+    onFocus: e => {
+      if (!disabled && !open && e.target === e.currentTarget) setOpen(true);
+    },
     style: {
       display: 'flex',
       alignItems: 'center',
@@ -1498,6 +1546,9 @@ function Combobox({
     autoFocus: true,
     disabled: disabled,
     value: query,
+    'data-combobox': '1',
+    autoComplete: 'off',
+    onKeyDown: onInputKeyDown,
     onChange: e => setQuery(e.target.value),
     placeholder: selected ? selected.label : placeholder,
     style: {
@@ -1560,7 +1611,7 @@ function Combobox({
       color: 'var(--text-subtle)',
       textAlign: 'center'
     }
-  }, "No matches") : filtered.map(o => /*#__PURE__*/React.createElement("div", {
+  }, "No matches") : filtered.map((o, oi) => /*#__PURE__*/React.createElement("div", {
     key: o.value,
     onClick: () => {
       onChange && onChange(o.value);
@@ -1575,13 +1626,13 @@ function Combobox({
       padding: '8px 10px',
       borderRadius: 'var(--radius-sm)',
       cursor: 'pointer',
-      background: o.value === value ? 'var(--surface-selected)' : 'transparent'
+      background: oi === hi ? 'var(--surface-hover)' : o.value === value ? 'var(--surface-selected)' : 'transparent'
     },
     onMouseEnter: e => {
       if (o.value !== value) e.currentTarget.style.background = 'var(--surface-hover)';
     },
     onMouseLeave: e => {
-      if (o.value !== value) e.currentTarget.style.background = 'transparent';
+      if (o.value !== value && oi !== hi) e.currentTarget.style.background = 'transparent';
     }
   }, /*#__PURE__*/React.createElement("span", {
     style: {

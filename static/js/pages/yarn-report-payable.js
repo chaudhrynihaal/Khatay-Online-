@@ -6,18 +6,12 @@
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
   const { Card, Input, Button, StatCard, EmptyState } = DS;
-  const { money, ExportButtons, GroupedTable } = window.KhatayDS;
+  const { money, AgingControls, CityTotals, GroupedTable } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
 
   function DateFilter() {
-    return h(
-      "form",
-      { method: "get", action: P.nav.reportPayable, style: { display: "flex", gap: "10px", alignItems: "end" } },
-      h(Input, { label: "Status as of", type: "date", name: "as_of", defaultValue: P.asOf }),
-      h(Button, { type: "submit", variant: "secondary" }, "Refresh"),
-      h(ExportButtons, { pdfUrl: P.pdfUrl, excelUrl: P.excelUrl, params: { as_of: P.asOf } })
-    );
+    return h(AgingControls, { action: P.nav.reportPayable, asOf: P.asOf, city: P.city, sort: P.sort, cities: P.cities, pdfUrl: P.pdfUrl, excelUrl: P.excelUrl });
   }
 
   function statusText(r) {
@@ -48,6 +42,7 @@
       React.Fragment,
       null,
       h(DateFilter),
+      h(CityTotals, { totals: P.cityTotals, label: "payable", action: P.nav.reportPayable, asOf: P.asOf, sort: P.sort, activeCity: P.city }),
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "16px" } },

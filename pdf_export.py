@@ -760,7 +760,7 @@ def generate_brokerage_bill_pdf(broker_party_id=None, output_path=None):
 # =======================================================================
 # 6. RECEIVABLE LEDGER (grouped by party, net of all payments - FIFO)
 # =======================================================================
-def _generate_aging_ledger_pdf(title, subtitle_label, aging_rows, voucher_type, filename, output_path=None):
+def _generate_aging_ledger_pdf(title, subtitle_label, aging_rows, voucher_type, filename, output_path=None, by_city=False):
     """Shared renderer for the Receivable and Payable ledgers.
 
     Portrait A4, laid out newspaper-style in two fixed-width columns
@@ -805,10 +805,28 @@ def _generate_aging_ledger_pdf(title, subtitle_label, aging_rows, voucher_type, 
     cell_style_red = ParagraphStyle("AgeColCellRed", parent=cell_style, textColor=colors.red)
     phone_style = ParagraphStyle("AgeColPhone", parent=styles["Normal"], fontSize=6.3, textColor=colors.grey)
 
+    city_style = ParagraphStyle("AgeCityHead", parent=styles["Normal"], fontSize=9.5, fontName="Helvetica-Bold",
+                                 textColor=colors.white, backColor=accent, borderPadding=(3, 3, 3, 3),
+                                 spaceBefore=10, spaceAfter=4)
+    city_total_style = ParagraphStyle("AgeCityTotal", parent=styles["Normal"], fontSize=7.5, fontName="Helvetica-Bold",
+                                       textColor=accent, spaceBefore=2, spaceAfter=4, alignment=2)
+    city_totals = {}
+    for pid in parties_seen:
+        c = by_party[pid][0].get("party_city") or "City not set"
+        city_totals[c] = city_totals.get(c, 0.0) + sum(r["outstanding"] for r in by_party[pid])
+    last_city_of = {}
+    for pid in parties_seen:
+        last_city_of[by_party[pid][0].get("party_city") or "City not set"] = pid
+
     story = []
+    current_city = None
     for party_id in parties_seen:
         rows_for_party = by_party[party_id]
         party_name = rows_for_party[0]["party_name"]
+        party_city_label = rows_for_party[0].get("party_city") or "City not set"
+        if by_city and party_city_label != current_city:
+            current_city = party_city_label
+            story.append(Paragraph(f"City: {party_city_label}", city_style))
         party_total = sum(r["outstanding"] for r in rows_for_party)
         party_overdue = sum(r["outstanding"] for r in rows_for_party if r["is_overdue"])
         grand_total += party_total
@@ -863,6 +881,8 @@ def _generate_aging_ledger_pdf(title, subtitle_label, aging_rows, voucher_type, 
         # keep it together, which is the same "grow vertically, never
         # sideways" behavior asked for.
         story.append(KeepTogether(block))
+        if by_city and last_city_of.get(party_city_label) == party_id:
+            story.append(Paragraph(f"{party_city_label} total: Rs. {fmt_amount(city_totals[party_city_label])}", city_total_style))
 
     total_line = (f"<b>Grand Total Outstanding: Rs. {fmt_amount(grand_total)}</b>"
                   + (f'  <font color="red">(Overdue: Rs. {fmt_amount(grand_overdue)})</font>' if grand_overdue else ""))
@@ -926,7 +946,26 @@ def _generate_aging_ledger_pdf(title, subtitle_label, aging_rows, voucher_type, 
     return output_path
 
 
-def generate_receivable_ledger_pdf(as_of_date=None, output_path=None):
+_SORT_LABELS = {"num_asc": "amount, smallest first", "num_desc": "amount, largest first",
+                "alpha_asc": "name, A to Z", "alpha_desc": "name, Z to A"}
+
+
+def _flatten_view(view, city, sort):
+    """Aging rows back in the order chosen by db.apply_aging_view."""
+    return [r for g in view["groups"] for r in g["rows"]]
+
+
+def _view_note(city, sort, by_city):
+    bits = []
+    if city and city.lower() != "all":
+        bits.append(f"City: {city}")
+    elif by_city:
+        bits.append("Grouped by city")
+    bits.append("Sorted by " + _SORT_LABELS.get(sort or "alpha_asc", _SORT_LABELS["alpha_asc"]))
+    return " · ".join(bits)
+
+
+def generate_receivable_ledger_pdf(as_of_date=None, output_path=None, city=None, sort=None, by_city=False):
     """Every SALE invoice still outstanding as of as_of_date, net of
     every RECEIPT posted against that party (oldest invoice paid
     first), grouped by party with a subtotal each - this is the true,
@@ -937,27 +976,29 @@ def generate_receivable_ledger_pdf(as_of_date=None, output_path=None):
         raise RuntimeError("db.get_receivable_aging() not available - update db.py")
 
     as_of = as_of_date or date_cls.today().isoformat()
-    aging_rows = _db_module.get_receivable_aging(as_of)
+    aging_rows = _flatten_view(_db_module.apply_aging_view(
+        _db_module.get_receivable_aging(as_of), city=city, sort=sort, group_by_city=by_city), city, sort)
     return _generate_aging_ledger_pdf(
-        "Receivable Ledger", f"Outstanding sale invoices, net of receipts — as of {fmt_date(as_of)}",
-        aging_rows, "SALE", "ReceivableLedger.pdf", output_path,
+        "Receivable Ledger", f"Outstanding sale invoices, net of receipts — as of {fmt_date(as_of)}  |  {_view_note(city, sort, by_city)}",
+        aging_rows, "SALE", "ReceivableLedger.pdf", output_path, by_city=by_city,
     )
 
 
 # =======================================================================
 # 7. PAYABLE LEDGER (grouped by party, net of all payments - FIFO)
 # =======================================================================
-def generate_payable_ledger_pdf(as_of_date=None, output_path=None):
+def generate_payable_ledger_pdf(as_of_date=None, output_path=None, city=None, sort=None, by_city=False):
     """Same idea for the other side of the ledger: every PURCHASE
     invoice still outstanding, net of every PAYMENT, oldest-first."""
     if _db_module is None or not hasattr(_db_module, "get_payable_aging"):
         raise RuntimeError("db.get_payable_aging() not available - update db.py")
 
     as_of = as_of_date or date_cls.today().isoformat()
-    aging_rows = _db_module.get_payable_aging(as_of)
+    aging_rows = _flatten_view(_db_module.apply_aging_view(
+        _db_module.get_payable_aging(as_of), city=city, sort=sort, group_by_city=by_city), city, sort)
     return _generate_aging_ledger_pdf(
-        "Payable Ledger", f"Outstanding purchase invoices, net of payments — as of {fmt_date(as_of)}",
-        aging_rows, "PURCHASE", "PayableLedger.pdf", output_path,
+        "Payable Ledger", f"Outstanding purchase invoices, net of payments — as of {fmt_date(as_of)}  |  {_view_note(city, sort, by_city)}",
+        aging_rows, "PURCHASE", "PayableLedger.pdf", output_path, by_city=by_city,
     )
 
 

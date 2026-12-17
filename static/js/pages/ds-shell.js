@@ -28,18 +28,12 @@
      <form>, in DOM order, and focuses (and selects the text of) it
      instead of letting Enter submit the form. */
   function focusNextOnEnter(e) {
-    if (e.key !== "Enter") return;
-    const form = e.currentTarget.form;
-    if (!form) return;
-    e.preventDefault();
-    const focusable = Array.from(
-      form.querySelectorAll('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])')
-    ).filter((el) => el.offsetParent !== null);
-    const idx = focusable.indexOf(e.currentTarget);
-    if (idx > -1 && idx < focusable.length - 1) {
-      const next = focusable[idx + 1];
-      next.focus();
-      if (next.select) next.select();
+    // Enter handling is global now (static/js/khatay-global.js); this stays
+    // exported so older per-field onKeyDown hooks keep working unchanged.
+    if (e.key !== "Enter" || !window.KhatayFocusNext) return;
+    if (e.currentTarget.form) {
+      e.preventDefault();
+      window.KhatayFocusNext(e.currentTarget);
     }
   }
 
@@ -83,7 +77,7 @@
       { id: "report-receivable", label: "Receivable Ledger", icon: "wallet", href: P.nav.reportReceivable },
       { id: "report-payable", label: "Payable Ledger", icon: "hand-coins", href: P.nav.reportPayable },
       { id: "report-brokerage", label: "Brokerage", icon: "percent", href: P.nav.reportBrokerage },
-      { id: "report-cashbook", label: "Cash Book", icon: "book-open-text", href: P.nav.reportCashbook },
+      { id: "report-cashbook", label: "Cash Book", icon: "book-open-text", href: P.nav.reportDailyCashbook || P.nav.reportCashbook },
       { id: "report-profit", label: "Profit & Capital", icon: "trending-up", href: P.nav.reportProfit },
       { id: "report-stock", label: "Stock", icon: "package", href: P.nav.reportStock },
       { id: "report-trial-balance", label: "Trial Balance", icon: "scale", href: P.nav.reportTrialBalance },
@@ -92,6 +86,7 @@
     );
     if (P.isAdmin) {
       items.push({ id: "team", label: "Team", icon: "user-cog", href: P.nav.team });
+      items.push({ id: "entry-history", label: "Edit & Delete History", icon: "history", href: P.nav.entryHistory });
     }
     items.push(
       { id: "settings", label: "Settings", icon: "settings-2", href: P.nav.settings },
@@ -148,7 +143,9 @@
         hideSwitchBusiness
           ? null
           : [h("a", { key: "switch", href: P.businessSelectUrl }, "Switch business"), h("span", { key: "sep", style: { color: "var(--border-strong)" } }, "·")],
-        h("a", { href: P.logoutUrl }, "Sign out")
+        h("a", { href: P.logoutUrl }, "Sign out"),
+        h("span", { key: "sep2", style: { color: "var(--border-strong)" } }, "·"),
+        h("a", { href: "#", onClick: (e) => { e.preventDefault(); window.KhatayShowShortcuts && window.KhatayShowShortcuts(); } }, "Shortcuts")
       )
     );
   }
@@ -246,25 +243,53 @@
      "Switch business" link - the super-admin panel has no tenant
      company to switch away from (their session is never attached to
      one), so only "Sign out" applies there. */
-  function mountShell({ activeId, topbar, content, navItems, hideSwitchBusiness }) {
+  function MobileBottomBar({ items, onMenu }) {
+    const { Icon } = DS;
+    const want = ["report-ledger", "recovery", "transactions", "report-stock", "dashboard", "sales", "purchases", "cashbook", "inventory"];
+    const picked = [];
+    want.forEach((id) => { const it = items.find((x) => x.id === id); if (it && it.href && picked.length < 4) picked.push(it); });
+    const cell = { flex: 1, minWidth: 0, minHeight: 56, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, fontSize: 11, border: "none", background: "transparent", color: "var(--text-muted)", textDecoration: "none", fontFamily: "var(--font-sans)" };
+    return h("div", { className: "k-bottom-nav" },
+      picked.map((it) => h("a", { key: it.id, href: it.href, style: Object.assign({}, cell, it.active ? { color: "var(--indigo-600)", fontWeight: 600 } : null) },
+        h(Icon, { name: it.icon, size: 22 }), h("span", { style: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" } }, it.label))),
+      h("button", { type: "button", onClick: onMenu, style: cell, "aria-label": "Open menu" }, h(Icon, { name: "menu", size: 22 }), "Menu"));
+  }
+
+  function Shell({ activeId, topbar, content, navItems, hideSwitchBusiness }) {
     const P = window.__PAGE__;
     const { Topbar } = DS;
-    const tree = h(
+    const [menuOpen, setMenuOpen] = React.useState(false);
+    const items = navItems || buildYarnNavItems(P, activeId);
+    React.useEffect(() => {
+      const onKey = (e) => { if (e.key === "Escape") setMenuOpen(false); };
+      document.addEventListener("keydown", onKey);
+      return () => document.removeEventListener("keydown", onKey);
+    }, []);
+    const { Icon } = DS;
+    return h(
       "div",
-      { style: { display: "flex", height: "100%", background: "var(--surface-app)", fontFamily: "var(--font-sans)", position: "relative" } },
+      { className: "k-shell" + (menuOpen ? " k-menu-open" : ""), style: { display: "flex", height: "100%", background: "var(--surface-app)", fontFamily: "var(--font-sans)", position: "relative" } },
+      h("div", { className: "k-backdrop", onClick: () => setMenuOpen(false) }),
       h(SidebarNav, {
+        className: "k-sidebar",
         value: activeId,
-        header: h(Wordmark, { size: "sm" }),
-        items: navItems || buildYarnNavItems(P, activeId),
+        header: h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between" } },
+          h(Wordmark, { size: "sm" }),
+          h("button", { type: "button", className: "k-menu-close", onClick: () => setMenuOpen(false), "aria-label": "Close menu" }, h(Icon, { name: "x", size: 22 }))),
+        items,
         footer: h(SidebarFooter, { hideSwitchBusiness: hideSwitchBusiness }),
       }),
       h(
         "div",
-        { style: { flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflowY: "auto" } },
-        h(Topbar, topbar),
+        { className: "k-main", style: { flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflowY: "auto" } },
+        h("div", { className: "k-mobile-top" },
+          h("button", { type: "button", className: "k-menu-btn", onClick: () => setMenuOpen(true), "aria-label": "Open menu" }, h(Icon, { name: "menu", size: 24 })),
+          h("span", { className: "k-mobile-title" }, topbar && topbar.title)),
+        h(Topbar, Object.assign({ className: "k-topbar" }, topbar)),
         h(
           "div",
           {
+            className: "k-content",
             style: {
               padding: "24px 28px 40px",
               display: "flex",
@@ -278,9 +303,18 @@
           content
         )
       ),
+      h(MobileBottomBar, { items, onMenu: () => setMenuOpen(true) }),
       h(FlashToasts)
     );
-    ReactDOM.createRoot(document.getElementById("root")).render(tree);
+  }
+
+  /* Renders the standard [SidebarNav | Topbar + content] frame and
+     mounts it into #root. On phones (see ds/styles.css) the sidebar
+     becomes a slide-in menu opened from the top-left button, and a
+     bottom bar gives one-tap access to the screens the desktop F-key
+     shortcuts open. */
+  function mountShell(opts) {
+    ReactDOM.createRoot(document.getElementById("root")).render(h(Shell, opts));
   }
 
   /* The centered, sidebar-less shell for pre-auth screens (Login,
@@ -338,6 +372,7 @@
           onChange: (e) => setPartyType(e.target.value),
         })
       ),
+      h(Input, { name: "name_ur", label: "Urdu name (made automatically from the name - correct it here if needed)", defaultValue: party && party.name_ur, placeholder: "اردو نام", dir: "rtl", style: { fontFamily: "var(--font-urdu)", fontSize: 18 } }),
       h(
         Reveal,
         { show: isBroker },
@@ -786,6 +821,68 @@
     );
   }
 
+
+  /* Receivable/Payable ledger toolbar: as-of date, city filter ("All
+     cities" + every city + "City not set"), sort order, and the
+     print/export buttons - which carry the same city/sort so what's
+     printed matches what's on screen. "Group by city" only affects the
+     printed/exported copy (city headings with a total each). */
+  const SORT_CHOICES = [
+    { value: "alpha_asc", label: "Alphabetically, A to Z" },
+    { value: "alpha_desc", label: "Alphabetically, Z to A" },
+    { value: "num_asc", label: "Numerically, smallest to largest" },
+    { value: "num_desc", label: "Numerically, largest to smallest" },
+  ];
+
+  function AgingControls({ action, asOf, city, sort, cities, pdfUrl, excelUrl }) {
+    const { Input, Button } = DS;
+    const qs = new URLSearchParams(window.location.search);
+    const [byCity, setByCity] = React.useState(qs.get("by_city") === "1");
+    const formRef = React.useRef(null);
+    const submit = () => formRef.current && formRef.current.requestSubmit();
+    const selStyle = { height: 40, padding: "0 10px", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", background: "var(--surface-card)", fontSize: 16 };
+    const lbl = { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" };
+    return h(
+      "form",
+      { ref: formRef, method: "get", action, className: "k-filter-bar", style: { display: "flex", gap: "12px", alignItems: "end", flexWrap: "wrap" } },
+      h(Input, { label: "Status as of", type: "date", name: "as_of", defaultValue: asOf }),
+      h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+        h("label", { style: lbl }, "City"),
+        h("select", { name: "city", defaultValue: city || "", onChange: submit, style: selStyle },
+          h("option", { value: "" }, "All cities"),
+          (cities || []).map((c) => h("option", { key: c, value: c }, c)))),
+      h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+        h("label", { style: lbl }, "Sort by"),
+        h("select", { name: "sort", defaultValue: sort || "alpha_asc", onChange: submit, style: selStyle },
+          SORT_CHOICES.map((o) => h("option", { key: o.value, value: o.value }, o.label)))),
+      h("label", { style: { display: "flex", alignItems: "center", gap: 8, height: 40, fontSize: 14 } },
+        h("input", { type: "checkbox", name: "by_city", value: "1", checked: byCity, onChange: (e) => { setByCity(e.target.checked); } }),
+        "Group by city when printing"),
+      h(Button, { type: "submit", variant: "secondary" }, "Refresh"),
+      h(ExportButtons, { pdfUrl, excelUrl, params: { as_of: asOf, city, sort, by_city: byCity ? "1" : "" } })
+    );
+  }
+
+  /* One tile per city with its total (receivables and payables are
+     separate pages, so this shows whichever ledger it's placed on).
+     Clicking a tile filters the ledger to that city. */
+  function CityTotals({ totals, label, action, asOf, sort, activeCity }) {
+    const { Card } = DS;
+    if (!totals || !totals.length) return null;
+    return h(
+      Card,
+      { title: "Total " + label + " by city" },
+      h("div", { className: "k-city-totals", style: { display: "flex", flexWrap: "wrap", gap: 10 } },
+        totals.map((c) => {
+          const url = action + "?" + new URLSearchParams({ as_of: asOf, sort: sort || "alpha_asc", city: c.city }).toString();
+          const on = activeCity && activeCity.toLowerCase() === c.city.toLowerCase();
+          return h("a", { key: c.city, href: url, style: { minWidth: 150, padding: "10px 14px", borderRadius: "var(--radius-md)", border: "1px solid " + (on ? "var(--indigo-600)" : "var(--border-default)"), background: on ? "var(--surface-selected)" : "var(--surface-card)", color: "var(--text-body)", display: "flex", flexDirection: "column", gap: 2 } },
+            h("span", { style: { fontSize: 13, color: "var(--text-muted)" } }, c.city),
+            h("span", { className: "tabular", style: { fontSize: 17, fontWeight: "var(--fw-semibold)" } }, money(c.total)));
+        }))
+    );
+  }
+
   /* A 2-3 option pill toggle (Sale/Purchase, Cash/Cheque, Dr/Cr, ...) -
      reused across every entry form. Not a form-serializable control on
      its own; pair it with a hidden <input> the way EntryForm etc. do. */
@@ -815,5 +912,5 @@
     );
   }
 
-  window.KhatayDS = { money, plural, buildYarnNavItems, buildKiryanaNavItems, buildHardwareNavItems, buildAdminNavItems, SidebarFooter, mountShell, mountAuthShell, CsrfField, PartyFormFields, PARTY_TYPES, ComboboxField, Segmented, editUrlWithReturn, ExportButtons, GroupedTable, InvoiceList, BarcodeScanInput, focusNextOnEnter };
+  window.KhatayDS = { money, plural, buildYarnNavItems, buildKiryanaNavItems, buildHardwareNavItems, buildAdminNavItems, SidebarFooter, mountShell, mountAuthShell, CsrfField, PartyFormFields, PARTY_TYPES, ComboboxField, Segmented, editUrlWithReturn, ExportButtons, AgingControls, CityTotals, GroupedTable, InvoiceList, BarcodeScanInput, focusNextOnEnter };
 })();

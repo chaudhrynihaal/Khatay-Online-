@@ -90,7 +90,7 @@ def test_edit_quality_item_saves_changes(client, company):
 
     r = client.post(f"/quality/{item_id}/edit", data={
         "name": "V2 Edit Save Renamed", "city_area": "Faisalabad",
-        "sale_rate": "99", "opening_balance": "5", "purchase_rate": "80",
+        "opening_balance": "5", "purchase_rate": "80",   # sale rate is no longer on the form
     }, follow_redirects=True)
     assert '"Item updated."' in r.data.decode()
 
@@ -99,7 +99,7 @@ def test_edit_quality_item_saves_changes(client, company):
     cur.execute("SELECT name, city_area, sale_rate, opening_balance, purchase_rate FROM quality WHERE id = ?", (item_id,))
     row = cur.fetchone()
     conn.close()
-    assert row == ("V2 Edit Save Renamed", "Faisalabad", 99.0, 5.0, 80.0)
+    assert row == ("V2 Edit Save Renamed", "Faisalabad", 10.0, 5.0, 80.0)   # stored sale rate untouched
 
 
 def test_edit_quality_item_requires_a_name(client, company):

@@ -60,7 +60,7 @@
         { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(160px, 1fr))", gap: "16px" } },
         h(Input, { label: "Date", type: "date", name: "date", defaultValue: txn.date, required: true }),
         h(ComboboxField, { name: "party_id", label: "Party", options: partyOptions, required: true, defaultValue: txn.party_id, placeholder: "Search…" }),
-        h(Input, { label: "Amount", type: "number", step: "0.01", name: "amount", defaultValue: txn.amount, required: true })
+        h(Input, { label: "Amount (+ receipt / − payment)", type: "number", step: "0.01", name: "amount", defaultValue: txn.amount, required: true, hint: "Positive = Receipt (money in). Negative = Payment (money out). Changing the sign converts the entry and gives it a new RCPT / PAY number." })
       ),
       h(
         "div",

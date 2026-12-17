@@ -11,12 +11,15 @@ safe for concurrent access.
 """
 
 import db
+from werkzeug.security import generate_password_hash, check_password_hash
 
 _DEFAULTS = {
     "company_name": "Your Company Name",
     "theme": "Purple",
     "opening_cash_balance": "0",
     "opening_cash_date": "",
+    "opening_cash_code_hash": "",
+    "branch_name": "",
     "warehouse_address": "",
     "logo_filename": "",
     "notification_email": "",
@@ -127,3 +130,72 @@ def get_hardware_gst_number():
 
 def set_hardware_gst_number(number):
     _set("hardware_gst_number", (number or "").strip())
+
+
+# --- Opening Cash: one-time entry, then Admin-only changes (audited) ---
+def opening_cash_is_set():
+    """True once an opening cash figure/date has been recorded. After
+    that, only an Admin may change it."""
+    amount, date_ = get_opening_cash_balance()
+    return bool(amount) or bool(date_)
+
+
+def opening_cash_code_required():
+    return bool(_get("opening_cash_code_hash"))
+
+
+def set_opening_cash_code(code):
+    """Admin sets (or clears, with a blank value) the optional security
+    code required for Opening Cash changes."""
+    code = (code or "").strip()
+    _set("opening_cash_code_hash", generate_password_hash(code) if code else "")
+
+
+def check_opening_cash_code(code):
+    stored = _get("opening_cash_code_hash")
+    if not stored:
+        return True
+    return check_password_hash(stored, (code or "").strip())
+
+
+def _ensure_opening_cash_log():
+    conn = db.get_connection()
+    conn.execute("""CREATE TABLE IF NOT EXISTS opening_cash_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, changed_at TEXT NOT NULL, changed_by TEXT,
+        old_amount REAL, new_amount REAL, old_date TEXT, new_date TEXT)""")
+    conn.commit()
+    conn.close()
+
+
+def change_opening_cash(amount, as_of_date, username):
+    """Saves the new figure and writes who/when/old/new to the log."""
+    from datetime import datetime
+    _ensure_opening_cash_log()
+    old_amount, old_date = get_opening_cash_balance()
+    set_opening_cash_balance(amount, as_of_date)
+    conn = db.get_connection()
+    conn.execute(
+        "INSERT INTO opening_cash_log (changed_at, changed_by, old_amount, new_amount, old_date, new_date) VALUES (?,?,?,?,?,?)",
+        (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), username, old_amount, float(amount or 0), old_date or "", as_of_date or ""))
+    conn.commit()
+    conn.close()
+
+
+def get_opening_cash_log(limit=50):
+    _ensure_opening_cash_log()
+    conn = db.get_connection()
+    cur = conn.execute("SELECT changed_at, changed_by, old_amount, new_amount, old_date, new_date "
+                       "FROM opening_cash_log ORDER BY id DESC LIMIT ?", (limit,))
+    cols = ["changed_at", "changed_by", "old_amount", "new_amount", "old_date", "new_date"]
+    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_branch_name():
+    """Branch / city line printed on the Outstanding D.O report."""
+    return _get("branch_name") or ""
+
+
+def set_branch_name(name):
+    _set("branch_name", (name or "").strip())

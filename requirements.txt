@@ -6,3 +6,5 @@ openpyxl>=3.1
 flask-limiter>=3.5
 flask-wtf>=1.2
 pytest>=8.0
+arabic-reshaper>=3.0
+python-bidi>=0.4.2

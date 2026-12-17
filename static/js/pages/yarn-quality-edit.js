@@ -32,8 +32,7 @@
           h(Input, { label: "City / Area", name: "city_area", defaultValue: item.area || "", onKeyDown: focusNextOnEnter }),
           h(
             "div",
-            { style: { display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px" } },
-            h(Input, { label: "Sale Rate", name: "sale_rate", prefix: "Rs", type: "number", step: "0.01", defaultValue: item.sale_rate, onKeyDown: focusNextOnEnter }),
+            { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "16px" } },
             h(Input, { label: "Opening Stock Qty", name: "opening_balance", type: "number", step: "0.01", defaultValue: item.opening_balance, onKeyDown: focusNextOnEnter }),
             h(Input, { label: "Purchase Rate (opening stock)", name: "purchase_rate", prefix: "Rs", type: "number", step: "0.01", defaultValue: item.purchase_rate, onKeyDown: focusNextOnEnter })
           )

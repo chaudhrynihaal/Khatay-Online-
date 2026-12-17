@@ -90,6 +90,7 @@
             "div",
             { style: { display: "flex", alignItems: "center", gap: "10px" } },
             h("span", { style: { fontSize: "18px", fontWeight: "var(--fw-semibold)", color: "var(--text-heading)" } }, party.name),
+            party.name_ur ? h("span", { className: "urdu", style: { fontSize: "17px", color: "var(--text-muted)" } }, party.name_ur) : null,
             party.type ? h(Badge, { tone: "neutral" }, party.type) : null
           ),
           bits.length ? h("div", { style: { fontSize: "13px", color: "var(--text-subtle)" } }, bits.join(" · ")) : null,

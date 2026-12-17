@@ -36,6 +36,8 @@ from werkzeug.utils import secure_filename
 import master
 import db
 import settings
+import urdu
+import report_builders
 import ui_theme
 import email_utils
 
@@ -2035,13 +2037,14 @@ def parties():
         brokerage_rate = float(request.form.get("brokerage_rate") or 0) if party_type == "Broker" else None
         cur.execute(
             """INSERT INTO parties (name, city, phone, ntn, stn, address,
-               credit_limit, opening_balance, party_type, is_gl, brokerage_type, brokerage_rate, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)""",
+               credit_limit, opening_balance, party_type, is_gl, brokerage_type, brokerage_rate, created_at, name_ur)
+               VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
             (request.form.get("name", "").strip(), request.form.get("city", "").strip(),
              request.form.get("phone", "").strip(), request.form.get("ntn", "").strip(),
              request.form.get("stn", "").strip(), request.form.get("address", "").strip(),
              float(request.form.get("credit_limit") or 0), float(request.form.get("opening_balance") or 0),
-             party_type, brokerage_type, brokerage_rate, db.now_iso()),
+             party_type, brokerage_type, brokerage_rate, db.now_iso(),
+             request.form.get("name_ur", "").strip() or urdu.to_urdu(request.form.get("name", "").strip())),
         )
         conn.commit()
         conn.close()
@@ -2051,7 +2054,7 @@ def parties():
     conn = db.get_connection()
     cur = conn.cursor()
     search_q = request.args.get("q", "").strip()
-    query = "SELECT id, name, city, phone, party_type FROM parties WHERE is_gl = 0"
+    query = "SELECT id, name, city, phone, party_type, name_ur FROM parties WHERE is_gl = 0"
     params = []
     if search_q:
         query += " AND (name LIKE ? OR city LIKE ? OR phone LIKE ?)"
@@ -2071,7 +2074,7 @@ def parties():
     conn.close()
     expense_totals = db.get_expense_account_totals()
     parties_list = []
-    for pid, name, city, phone, ptype in rows:
+    for pid, name, city, phone, ptype, name_ur in rows:
         if ptype == "Broker":
             # brokerage is tracked only on the Brokerage page - a broker
             # never carries a receivable/payable balance here
@@ -2083,7 +2086,7 @@ def parties():
             balance = db.get_party_balance(pid)
             status = "Receivable" if balance > 0 else ("Payable" if balance < 0 else "Settled")
         parties_list.append({
-            "id": pid, "name": name, "city": city, "phone": phone, "party_type": ptype,
+            "id": pid, "name": name, "name_ur": name_ur or urdu.to_urdu(name), "city": city, "phone": phone, "party_type": ptype,
             "balance": abs(balance), "status": status,
             "has_history": pid in parties_with_transactions or pid in parties_with_opening_entries,
         })
@@ -2140,13 +2143,14 @@ def edit_party(party_id):
         brokerage_rate = float(request.form.get("brokerage_rate") or 0) if party_type == "Broker" else None
         cur.execute(
             """UPDATE parties SET name=?, city=?, phone=?, ntn=?, stn=?, address=?,
-               credit_limit=?, opening_balance=?, party_type=?, brokerage_type=?, brokerage_rate=?
+               credit_limit=?, opening_balance=?, party_type=?, brokerage_type=?, brokerage_rate=?, name_ur=?
                WHERE id=?""",
             (request.form.get("name", "").strip(), request.form.get("city", "").strip(),
              request.form.get("phone", "").strip(), request.form.get("ntn", "").strip(),
              request.form.get("stn", "").strip(), request.form.get("address", "").strip(),
              float(request.form.get("credit_limit") or 0), float(request.form.get("opening_balance") or 0),
-             party_type, brokerage_type, brokerage_rate, party_id),
+             party_type, brokerage_type, brokerage_rate,
+             request.form.get("name_ur", "").strip() or urdu.to_urdu(request.form.get("name", "").strip()), party_id),
         )
         conn.commit()
         conn.close()
@@ -2154,15 +2158,16 @@ def edit_party(party_id):
         return redirect(url_for("parties"))
 
     cur.execute("SELECT id, name, city, phone, ntn, stn, address, credit_limit, opening_balance, "
-                "party_type, brokerage_type, brokerage_rate FROM parties WHERE id = ?", (party_id,))
+                "party_type, brokerage_type, brokerage_rate, name_ur FROM parties WHERE id = ?", (party_id,))
     row = cur.fetchone()
     conn.close()
     if not row:
         flash("Party not found.", "error")
         return redirect(url_for("parties"))
     cols = ["id", "name", "city", "phone", "ntn", "stn", "address", "credit_limit",
-            "opening_balance", "party_type", "brokerage_type", "brokerage_rate"]
+            "opening_balance", "party_type", "brokerage_type", "brokerage_rate", "name_ur"]
     party = dict(zip(cols, row))
+    party["name_ur"] = party["name_ur"] or urdu.to_urdu(party["name"])
 
     conn = db.get_connection()
     cur = conn.cursor()
@@ -2311,9 +2316,8 @@ def edit_quality(item_id):
             flash("Item name is required.", "error")
             return redirect(url_for("edit_quality", item_id=item_id))
         cur.execute(
-            "UPDATE quality SET name = ?, city_area = ?, sale_rate = ?, opening_balance = ?, purchase_rate = ? WHERE id = ?",
-            (name, request.form.get("city_area", "").strip(),
-             float(request.form.get("sale_rate") or 0), float(request.form.get("opening_balance") or 0),
+            "UPDATE quality SET name = ?, city_area = ?, opening_balance = ?, purchase_rate = ? WHERE id = ?",
+            (name, request.form.get("city_area", "").strip(), float(request.form.get("opening_balance") or 0),
              float(request.form.get("purchase_rate") or 0), item_id),
         )
         conn.commit()
@@ -2805,39 +2809,42 @@ def edit_transaction(transaction_id):
     v_type = txn["voucher_type"]
 
     if request.method == "POST":
-        if v_type in ("SALE", "PURCHASE"):
-            qty = float(request.form.get("qty") or 0)
-            rate = float(request.form.get("rate") or 0)
-            amount = qty * rate
-            cur.execute(
-                """UPDATE transactions SET date=?, do_no=?, party_id=?, broker=?, quality_id=?,
-                   qty=?, rate=?, amount=?, cash_or_cheque=?, cheque_no=?, description=?, credit_days=?
-                   WHERE id=?""",
-                (request.form.get("date"), request.form.get("do_no", "").strip(),
-                 int(request.form.get("party_id")), request.form.get("broker", "").strip(),
-                 int(request.form.get("quality_id")), qty, rate, amount,
-                 request.form.get("mode", "Cash"), request.form.get("cheque_no", "").strip(),
-                 request.form.get("description", "").strip(), int(request.form.get("credit_days") or 0),
-                 transaction_id),
-            )
-        elif v_type in ("RECEIPT", "PAYMENT"):
-            amount = float(request.form.get("amount") or 0)
-            cur.execute(
-                """UPDATE transactions SET date=?, party_id=?, amount=?, cash_or_cheque=?,
-                   cheque_no=?, description=? WHERE id=?""",
-                (request.form.get("date"), int(request.form.get("party_id")), amount,
-                 request.form.get("mode", "Cash"), request.form.get("cheque_no", "").strip(),
-                 request.form.get("description", "").strip(), transaction_id),
-            )
-        else:  # EXPENSE, CAPITAL_IN, CAPITAL_OUT
-            amount = float(request.form.get("amount") or 0)
-            cur.execute(
-                "UPDATE transactions SET date=?, amount=?, description=? WHERE id=?",
-                (request.form.get("date"), amount, request.form.get("description", "").strip(), transaction_id),
-            )
-        conn.commit()
+        user = g.user["username"]
+        try:
+            if v_type in ("SALE", "PURCHASE"):
+                qty = float(request.form.get("qty") or 0)
+                rate = float(request.form.get("rate") or 0)
+                fields = {"date": request.form.get("date"), "do_no": request.form.get("do_no", "").strip(),
+                          "party_id": int(request.form.get("party_id")), "broker": request.form.get("broker", "").strip(),
+                          "quality_id": int(request.form.get("quality_id")), "qty": qty, "rate": rate,
+                          "amount": qty * rate, "cash_or_cheque": request.form.get("mode", "Cash"),
+                          "cheque_no": request.form.get("cheque_no", "").strip(),
+                          "description": request.form.get("description", "").strip(),
+                          "credit_days": int(request.form.get("credit_days") or 0)}
+            elif v_type in ("RECEIPT", "PAYMENT"):
+                signed = float(request.form.get("amount") or 0)
+                if signed == 0:
+                    raise ValueError("Amount can't be zero.")
+                # the sign decides the type: positive = Receipt, negative = Payment
+                fields = {"date": request.form.get("date"), "party_id": int(request.form.get("party_id")),
+                          "signed_amount": signed, "cash_or_cheque": request.form.get("mode", "Cash"),
+                          "cheque_no": request.form.get("cheque_no", "").strip(),
+                          "description": request.form.get("description", "").strip()}
+            else:  # EXPENSE, CAPITAL_IN, CAPITAL_OUT
+                fields = {"date": request.form.get("date"), "amount": float(request.form.get("amount") or 0),
+                          "description": request.form.get("description", "").strip()}
+        except (ValueError, TypeError) as exc:
+            conn.close()
+            flash(str(exc) if "zero" in str(exc) else "Please fill every required field with valid values.", "error")
+            return redirect(request.url)
         conn.close()
-        flash("Entry updated.", "success")
+        old, new = db.update_transaction_logged(transaction_id, user, fields)
+        if old and new and old["voucher_type"] != new["voucher_type"]:
+            flash(f"Entry updated - it is now a {new['voucher_type'].title()}: "
+                  f"{db.format_voucher_no(old['voucher_type'], old['voucher_no'])} became "
+                  f"{db.format_voucher_no(new['voucher_type'], new['voucher_no'])}.", "success")
+        else:
+            flash("Entry updated.", "success")
         return redirect(request.form.get("return_to") or url_for("dashboard"))
 
     parties_list, items = [], []
@@ -2849,6 +2856,9 @@ def edit_transaction(transaction_id):
         items = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
     conn.close()
 
+    if v_type == "PAYMENT":
+        txn["amount"] = -(txn["amount"] or 0)     # shown signed: payments are negative
+    txn.pop("signature_data", None)
     return render_template("app/edit_transaction.html", txn=txn, v_type=v_type,
                             parties=parties_list, items=items,
                             return_to=request.args.get("return_to", ""))
@@ -2857,12 +2867,12 @@ def edit_transaction(transaction_id):
 @app.route("/transaction/<int:transaction_id>/delete", methods=["POST"])
 @delete_permission_required
 def delete_transaction(transaction_id):
-    conn = db.get_connection()
-    cur = conn.cursor()
-    cur.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
-    conn.commit()
-    conn.close()
-    flash("Entry deleted.", "success")
+    snap = db.delete_transaction_logged(transaction_id, g.user["username"])
+    if snap:
+        flash(f"{db.format_voucher_no(snap['voucher_type'], snap['voucher_no'])} deleted. "
+              "A copy is kept in the Edit & Delete History.", "success")
+    else:
+        flash("Entry not found - it may already have been deleted.", "error")
     return redirect(request.referrer or url_for("dashboard"))
 
 
@@ -2870,39 +2880,77 @@ def delete_transaction(transaction_id):
 @app.route("/reports/receivable")
 @company_required
 def report_receivable():
-    as_of = request.args.get("as_of") or date.today().isoformat()
-    rows = db.get_receivable_aging(as_of)
-    by_party = {}
-    order = []
-    for r in rows:
-        if r["party_id"] not in by_party:
-            by_party[r["party_id"]] = []
-            order.append(r["party_id"])
-        by_party[r["party_id"]].append(r)
-    groups = [{"party_name": by_party[pid][0]["party_name"], "party_phone": by_party[pid][0]["party_phone"],
-               "rows": by_party[pid], "subtotal": sum(x["outstanding"] for x in by_party[pid])} for pid in order]
-    total = sum(g["subtotal"] for g in groups)
-    overdue = sum(r["outstanding"] for r in rows if r["is_overdue"])
-    return render_template("app/receivable.html", groups=groups, total=total, overdue=overdue, as_of=as_of)
+    return _aging_report("receivable")
 
 
 @app.route("/reports/payable")
 @company_required
 def report_payable():
+    return _aging_report("payable")
+
+
+def _aging_report(kind):
     as_of = request.args.get("as_of") or date.today().isoformat()
-    rows = db.get_payable_aging(as_of)
-    by_party = {}
-    order = []
-    for r in rows:
-        if r["party_id"] not in by_party:
-            by_party[r["party_id"]] = []
-            order.append(r["party_id"])
-        by_party[r["party_id"]].append(r)
-    groups = [{"party_name": by_party[pid][0]["party_name"], "rows": by_party[pid],
-               "subtotal": sum(x["outstanding"] for x in by_party[pid])} for pid in order]
-    total = sum(g["subtotal"] for g in groups)
-    overdue = sum(r["outstanding"] for r in rows if r["is_overdue"])
-    return render_template("app/payable.html", groups=groups, total=total, overdue=overdue, as_of=as_of)
+    city = request.args.get("city") or ""
+    sort = request.args.get("sort") or "alpha_asc"
+    rows = db.get_receivable_aging(as_of) if kind == "receivable" else db.get_payable_aging(as_of)
+    # city totals always reflect the whole book; the party list honours the filter
+    everything = db.apply_aging_view(rows, sort=sort)
+    view = db.apply_aging_view(rows, city=city, sort=sort)
+    extra = {}
+    if kind == "receivable":
+        hide_zero = request.args.get("hide_zero", "1") != "0"
+        extra = {"view": request.args.get("view") or "ledger", "hide_zero": hide_zero,
+                 "do_data": _outstanding_do(as_of, hide_zero)}
+    return render_template(f"app/{kind}.html", groups=view["groups"], total=view["total"], overdue=view["overdue"],
+                           as_of=as_of, city=city, sort=sort, cities=db.list_party_cities(), **extra,
+                           city_totals=[{"city": c["city"], "total": c["total"], "overdue": c["overdue"]}
+                                        for c in everything["cities"]])
+
+
+
+# --- Daily Cash Book (SS Brokerage format) ---
+def _daily_book(day):
+    data = report_builders.get_daily_cash_book(day)
+    data["company"] = settings.get_company_name().upper()
+    return data
+
+
+@app.route("/reports/daily-cashbook")
+@company_required
+def report_daily_cashbook():
+    day = request.args.get("date") or date.today().isoformat()
+    return render_template("app/daily_cashbook.html", book=_daily_book(day), day=day,
+                            is_admin=g.user["role"] == "admin")
+
+
+@app.route("/api/reports/daily-cash-book")
+@company_required
+def api_daily_cash_book():
+    return jsonify(_daily_book(request.args.get("date") or date.today().isoformat()))
+
+
+@app.route("/api/reports/outstanding-do")
+@company_required
+def api_outstanding_do():
+    return jsonify(_outstanding_do(request.args.get("as_of"), request.args.get("hide_zero", "1") != "0"))
+
+
+def _outstanding_do(as_of, hide_zero=True):
+    data = report_builders.get_outstanding_do(as_of, hide_zero)
+    data["branch"] = settings.get_branch_name() or settings.get_company_name().upper()
+    return data
+
+
+# --- Edit & Delete history (company admin) ---
+@app.route("/admin-log")
+@company_admin_required
+def entry_history():
+    f = {"date_from": request.args.get("from") or "", "date_to": request.args.get("to") or "",
+         "user": request.args.get("user") or "", "entry_type": request.args.get("type") or ""}
+    rows, users = db.get_entry_audit(f["date_from"] or None, f["date_to"] or None,
+                                      f["user"] or None, f["entry_type"] or None)
+    return render_template("app/entry_history.html", rows=rows, users=users, f=f)
 
 
 @app.route("/reports/cashbook")
@@ -2911,7 +2959,53 @@ def report_cashbook():
     date_from = request.args.get("from") or date.today().replace(day=1).isoformat()
     date_to = request.args.get("to") or date.today().isoformat()
     t = db.get_cash_taccount(date_from, date_to)
-    return render_template("app/cashbook.html", t=t, date_from=date_from, date_to=date_to)
+    amount, as_of = settings.get_opening_cash_balance()
+    is_admin = g.user["role"] == "admin"
+    is_set = settings.opening_cash_is_set()
+    opening = {
+        "amount": amount, "date": as_of or "", "is_set": is_set, "is_admin": is_admin,
+        # first-time entry is open to anyone who can edit; changes after that are Admin-only
+        "can_change": is_admin or (not is_set and bool(g.user["can_edit"])),
+        "code_required": settings.opening_cash_code_required() and is_set,
+        "code_is_set": settings.opening_cash_code_required(),
+        "log": settings.get_opening_cash_log() if is_admin else [],
+    }
+    return render_template("app/cashbook.html", t=t, date_from=date_from, date_to=date_to, opening=opening)
+
+
+@app.route("/reports/cashbook/opening-cash", methods=["POST"])
+@company_required
+def save_opening_cash():
+    """One-time Opening Cash entry; afterwards Admin-only, audited, and
+    gated by the Admin's optional security code."""
+    is_admin = g.user["role"] == "admin"
+    is_set = settings.opening_cash_is_set()
+    if is_set and not is_admin:
+        flash("Opening Cash is already set - only an Admin can change it.", "error")
+        return redirect(url_for("report_cashbook"))
+    if not is_set and not (is_admin or g.user["can_edit"]):
+        flash("You don't have permission to enter Opening Cash.", "error")
+        return redirect(url_for("report_cashbook"))
+    if is_set and not settings.check_opening_cash_code(request.form.get("security_code", "")):
+        flash("Wrong security code - Opening Cash was not changed.", "error")
+        return redirect(url_for("report_cashbook"))
+    try:
+        amount = float(request.form.get("opening_cash_balance") or 0)
+    except ValueError:
+        flash("Enter the opening cash amount as a number.", "error")
+        return redirect(url_for("report_cashbook"))
+    as_of = request.form.get("opening_cash_date") or None
+    if not as_of:
+        flash("Choose the date this opening cash is as of.", "error")
+        return redirect(url_for("report_cashbook"))
+    settings.change_opening_cash(amount, as_of, g.user["username"])
+    # Admin can also set / change / clear the security code from this form
+    if is_admin and "new_security_code" in request.form and request.form.get("new_security_code", "").strip():
+        settings.set_opening_cash_code(request.form["new_security_code"])
+    if is_admin and request.form.get("clear_security_code") == "1":
+        settings.set_opening_cash_code("")
+    flash("Opening Cash saved.", "success")
+    return redirect(url_for("report_cashbook"))
 
 
 @app.route("/reports/profit")
@@ -3120,12 +3214,13 @@ def report_ledger():
     total_debit = total_credit = 0.0
 
     if party_id:
-        cur.execute("SELECT name, city, phone, ntn, stn, opening_balance, party_type FROM parties WHERE id = ?",
+        cur.execute("SELECT name, city, phone, ntn, stn, opening_balance, party_type, name_ur FROM parties WHERE id = ?",
                     (party_id,))
         prow = cur.fetchone()
         if prow:
             party = {"name": prow[0], "city": prow[1], "phone": prow[2], "ntn": prow[3],
-                     "stn": prow[4], "opening_balance": prow[5] or 0.0, "type": prow[6]}
+                     "stn": prow[4], "opening_balance": prow[5] or 0.0, "type": prow[6],
+                     "name_ur": prow[7] or urdu.to_urdu(prow[0])}
 
             # detailed imported opening entries (if any) replace the
             # single lump-sum opening_balance line, same logic as the
@@ -3211,9 +3306,9 @@ def report_pdf(report_name):
         return redirect(url_for("dashboard"))
     try:
         if report_name == "receivable":
-            path = pdf_export.generate_receivable_ledger_pdf(request.args.get("as_of"))
+            path = pdf_export.generate_receivable_ledger_pdf(request.args.get("as_of"), city=request.args.get("city"), sort=request.args.get("sort"), by_city=request.args.get("by_city") == "1")
         elif report_name == "payable":
-            path = pdf_export.generate_payable_ledger_pdf(request.args.get("as_of"))
+            path = pdf_export.generate_payable_ledger_pdf(request.args.get("as_of"), city=request.args.get("city"), sort=request.args.get("sort"), by_city=request.args.get("by_city") == "1")
         elif report_name == "ledger":
             party_id = request.args.get("party_id", type=int)
             if not party_id:
@@ -3237,6 +3332,13 @@ def report_pdf(report_name):
             path = pdf_export.generate_balance_sheet_pdf(request.args.get("as_of"))
         elif report_name == "brokerage":
             path = pdf_export.generate_brokerage_bill_pdf(request.args.get("broker_id", type=int))
+        elif report_name == "daily_cashbook":
+            import pdf_daily
+            path = pdf_daily.generate_daily_cash_book_pdf(_daily_book(request.args.get("date") or date.today().isoformat()))
+        elif report_name == "outstanding_do":
+            import pdf_daily
+            path = pdf_daily.generate_outstanding_do_pdf(
+                _outstanding_do(request.args.get("as_of"), request.args.get("hide_zero", "1") != "0"))
         else:
             flash("Unknown report.", "error")
             return redirect(url_for("dashboard"))
@@ -3254,9 +3356,9 @@ def report_excel(report_name):
         return redirect(url_for("dashboard"))
     try:
         if report_name == "receivable":
-            path = excel_export.generate_receivable_excel(request.args.get("as_of"))
+            path = excel_export.generate_receivable_excel(request.args.get("as_of"), city=request.args.get("city"), sort=request.args.get("sort"), by_city=request.args.get("by_city") == "1")
         elif report_name == "payable":
-            path = excel_export.generate_payable_excel(request.args.get("as_of"))
+            path = excel_export.generate_payable_excel(request.args.get("as_of"), city=request.args.get("city"), sort=request.args.get("sort"), by_city=request.args.get("by_city") == "1")
         elif report_name == "ledger":
             party_id = request.args.get("party_id", type=int)
             if not party_id:
@@ -3274,6 +3376,8 @@ def report_excel(report_name):
         elif report_name == "stock":
             with_value = request.args.get("with_value", "1") != "0"
             path = excel_export.generate_stock_excel(with_value=with_value)
+        elif report_name == "daily_cashbook":
+            path = excel_export.generate_daily_cashbook_excel(_daily_book(request.args.get("date") or date.today().isoformat()))
         elif report_name == "trial_balance":
             path = excel_export.generate_trial_balance_excel()
         elif report_name == "balance_sheet":
@@ -3387,10 +3491,7 @@ def company_settings():
         settings.set_theme(request.form.get("theme", "Purple"))
         settings.set_warehouse_address(request.form.get("warehouse_address", ""))
         settings.set_notification_email(request.form.get("notification_email", ""))
-        amount = float(request.form.get("opening_cash_balance") or 0)
-        as_of = request.form.get("opening_cash_date") or None
-        settings.set_opening_cash_balance(amount, as_of)
-
+        settings.set_branch_name(request.form.get("branch_name", ""))
         logo_file = request.files.get("logo")
         if logo_file and logo_file.filename:
             ext = os.path.splitext(logo_file.filename)[1].lower()
@@ -3405,12 +3506,11 @@ def company_settings():
         flash("Settings saved.", "success")
         return redirect(url_for("company_settings"))
 
-    amount, as_of = settings.get_opening_cash_balance()
     logo_filename = settings.get_logo_filename()
     return render_template("app/settings.html", company_name=settings.get_company_name(),
                             theme=settings.get_theme(), themes=ui_theme.THEMES,
-                            opening_cash_balance=amount, opening_cash_date=as_of or "",
                             warehouse_address=settings.get_warehouse_address(),
+                            branch_name=settings.get_branch_name(),
                             logo_filename=logo_filename,
                             notification_email=settings.get_notification_email())
 

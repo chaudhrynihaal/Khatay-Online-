@@ -46,8 +46,7 @@
           h(Input, { name: "city_area", label: "City / Area", onKeyDown: focusNextOnEnter }),
           h(
             "div",
-            { style: { display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px" } },
-            h(Input, { name: "sale_rate", label: "Sale Rate", prefix: "Rs", type: "number", step: "0.01", defaultValue: 0, onKeyDown: focusNextOnEnter }),
+            { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "16px" } },
             h(Input, { name: "opening_balance", label: "Opening Stock Qty", type: "number", step: "0.01", defaultValue: 0, onKeyDown: focusNextOnEnter }),
             h(Input, { name: "purchase_rate", label: "Purchase Rate (opening stock)", prefix: "Rs", type: "number", step: "0.01", defaultValue: 0, onKeyDown: focusNextOnEnter })
           )
@@ -67,7 +66,6 @@
       { key: "name", label: "Item / Quality", emphasis: true },
       { key: "area", label: "Area", render: (r) => r.area || "—" },
       { key: "purchase_rate", label: "Purch. Rate (avg)", numeric: true, align: "right", render: (r) => (r.purchase_rate ? money(r.purchase_rate) : "—") },
-      { key: "sale_rate", label: "Sale Rate", numeric: true, align: "right", render: (r) => money(r.sale_rate) },
       {
         key: "stock",
         label: "Stock",

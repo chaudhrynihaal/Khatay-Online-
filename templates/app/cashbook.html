@@ -12,6 +12,8 @@
       dateFrom: {{ date_from|tojson }},
       dateTo: {{ date_to|tojson }},
       t: {{ {"debit_entries": t.debit_entries, "credit_entries": t.credit_entries, "total_debit": t.total_debit, "total_credit": t.total_credit, "opening_balance": t.opening_balance, "closing_balance": t.closing_balance}|tojson }},
+      opening: {{ opening|tojson }},
+      openingCashUrl: {{ url_for('save_opening_cash')|tojson }},
       pdfUrl: {{ url_for('report_pdf', report_name='cashbook')|tojson }},
       excelUrl: {{ url_for('report_excel', report_name='cashbook')|tojson }}
     };
