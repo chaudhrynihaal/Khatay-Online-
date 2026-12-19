@@ -196,7 +196,7 @@ def _fetch_transaction(cur, transaction_id):
                t.quality_id, t.qty, t.rate, t.amount, t.cash_or_cheque,
                t.cheque_no, t.description, t.credit_days, t.signature_data,
                p.name, p.city, p.phone, p.address, p.ntn, p.stn,
-               q.name
+               q.name, COALESCE(t.gst_amount, 0)
         FROM transactions t
         LEFT JOIN parties p ON p.id = t.party_id
         LEFT JOIN quality q ON q.id = t.quality_id
@@ -211,7 +211,7 @@ def _fetch_transaction(cur, transaction_id):
             "quality_id", "qty", "rate", "amount", "cash_or_cheque",
             "cheque_no", "description", "credit_days", "signature_data",
             "party_name", "party_city", "party_phone", "party_address",
-            "party_ntn", "party_stn", "item_name"]
+            "party_ntn", "party_stn", "item_name", "gst_amount"]
     return dict(zip(keys, row))
 
 
@@ -380,6 +380,9 @@ def _build_do_slip_copy(t, primary, primary_dark, copy_width, copy_label,
     show_rate = not (copy_label == "CUSTOMER COPY" and t["voucher_type"] == "SALE")
     if show_rate:
         flow.append(field_row("Rate", Paragraph(fmt_amount(t["rate"]), value_style)))
+        flow.append(Spacer(1, 1 * mm))
+        # GST entered on the entry (blank = a cash contract, no GST) - money, so it follows the rate's visibility
+        flow.append(field_row("GST", Paragraph(f"Rs. {fmt_amount(t['gst_amount'])}" if t.get("gst_amount") else "No GST (cash contract)", value_style)))
         flow.append(Spacer(1, 1 * mm))
     flow.append(field_row("Broker", Paragraph(t["broker"] or "-", value_style)))
     flow.append(Spacer(1, 1 * mm))

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  {% include "app/_v2_head.html" %}
+  <title>Pending Bookings · {{ company_name }}</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    window.__PAGE__ = {
+      {% include "app/_v2_page_data.html" %}
+      overview: {{ overview|tojson }},
+      vtype: {{ vtype|tojson }},
+      overviewUrl: {{ url_for('bookings_overview')|tojson }},
+      printUrl: {{ url_for('print_bookings_overview')|tojson }},
+      bookingLedgerUrlBase: {{ url_for('booking_detail', booking_id=0)|tojson }},
+      printBookingUrlBase: {{ url_for('print_booking', booking_id=0)|tojson }},
+      bookingsUrl: {{ url_for('bookings')|tojson }}
+    };
+  </script>
+  <script src="{{ url_for('static', filename='js/pages/ds-shell.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/pages/yarn-bookings-overview.js') }}"></script>
+</body>
+</html>

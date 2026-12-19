@@ -244,7 +244,23 @@ def init_db():
             FOREIGN KEY (party_id) REFERENCES parties (id),
             FOREIGN KEY (quality_id) REFERENCES quality (id)
         )
+    """)    # --- GST, broker and credit days on bookings; GST on every Sale/Purchase ---
+    cur.execute("PRAGMA table_info(bookings)")
+    _bk_cols = {row[1] for row in cur.fetchall()}
+    for _col, _ddl in (("credit_days", "INTEGER DEFAULT 0"), ("gst_amount", "REAL DEFAULT 0"), ("broker_party_id", "INTEGER")):
+        if _col not in _bk_cols:
+            cur.execute(f"ALTER TABLE bookings ADD COLUMN {_col} {_ddl}")
+    if "gst_amount" not in existing_cols:
+        cur.execute("ALTER TABLE transactions ADD COLUMN gst_amount REAL DEFAULT 0")
+    if "closing_id" not in existing_cols:
+        cur.execute("ALTER TABLE transactions ADD COLUMN closing_id INTEGER")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS period_closings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, date_from TEXT NOT NULL, date_to TEXT NOT NULL, kind TEXT,
+            net_profit REAL, split TEXT, entries TEXT, closed_at TEXT, closed_by TEXT, reopened_at TEXT, reopened_by TEXT)
     """)
+    conn.commit()
+
     cur.execute("CREATE INDEX IF NOT EXISTS idx_bookings_party ON bookings(party_id)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status)")
 
@@ -386,7 +402,12 @@ def get_next_voucher_no(voucher_type, conn=None):
     return (row[0] or 0) + 1
 
 
+FOUNDER_TYPE = "Founder & Capital"
+CLOSING_TYPES = ("CLOSING_PROFIT", "CLOSING_LOSS")
+
 VOUCHER_PREFIXES = {
+    "CLOSING_PROFIT": "PEC",
+    "CLOSING_LOSS": "PEC",
     "SALE": "INV",
     "PURCHASE": "PINV",
     "RECEIPT": "RCPT",
@@ -446,8 +467,11 @@ def compute_due_status(txn_date_str, credit_days, as_of=None):
 # screen and every report agree on the same numbers.
 # ---------------------------------------------------------------------
 def get_party_balance(party_id):
-    """opening_balance + SUM(SALE + PAYMENT) - SUM(PURCHASE + RECEIPT)
-    Positive = Receivable (they owe you). Negative = Payable (you owe them)."""
+    """effective opening + SUM(SALE + PAYMENT + CONTRA_DR) - SUM(PURCHASE + RECEIPT + CONTRA_CR)
+    Positive = Receivable (they owe you). Negative = Payable (you owe them).
+    The effective opening is the party's detailed opening entries when it has
+    any, else its single opening_balance - exactly what the party ledger
+    uses (see get_party_net_balance), so every screen agrees."""
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT opening_balance FROM parties WHERE id = ?", (party_id,))
@@ -456,14 +480,22 @@ def get_party_balance(party_id):
         conn.close()
         return 0.0
     balance = row[0] or 0.0
+    cur.execute("SELECT entry_type, SUM(amount) FROM opening_entries WHERE party_id = ? GROUP BY entry_type", (party_id,))
+    detailed = cur.fetchall()
+    if detailed:
+        balance = sum((a or 0.0) if et == "receivable" else -(a or 0.0) for et, a in detailed)
     cur.execute(
         "SELECT voucher_type, SUM(amount) FROM transactions WHERE party_id = ? GROUP BY voucher_type",
         (party_id,),
     )
     sums = {r[0]: (r[1] or 0.0) for r in cur.fetchall()}
     conn.close()
-    balance += sums.get("SALE", 0.0) + sums.get("PAYMENT", 0.0) + sums.get("CONTRA_DR", 0.0)
-    balance -= sums.get("PURCHASE", 0.0) + sums.get("RECEIPT", 0.0) + sums.get("CONTRA_CR", 0.0)
+    # CAPITAL_IN/OUT only ever post to a Founder & Capital party (or the GL Capital Account, which
+    # isn't a trading party); EXPENSE vouchers are deliberately left out (see get_balance_sheet)
+    balance += sums.get("SALE", 0.0) + sums.get("PAYMENT", 0.0) + sums.get("CONTRA_DR", 0.0) + sums.get("CLOSING_LOSS", 0.0) \
+        + sums.get("CAPITAL_OUT", 0.0)
+    balance -= sums.get("PURCHASE", 0.0) + sums.get("RECEIPT", 0.0) + sums.get("CONTRA_CR", 0.0) + sums.get("CLOSING_PROFIT", 0.0) \
+        + sums.get("CAPITAL_IN", 0.0)
     return balance
 
 
@@ -816,18 +848,23 @@ def format_booking_no(booking_no):
     return f"BK-{int(booking_no):06d}"
 
 
-def create_booking(voucher_type, date_, party_id, quality_id, qty, rate, delivery_terms=""):
+def create_booking(voucher_type, date_, party_id, quality_id, qty, rate, delivery_terms="",
+                   credit_days=0, gst_amount=0, broker_party_id=None):
+    """gst_amount: GST on the whole booking (blank/0 = a plain cash contract,
+    no GST). It is added to the booking's total. broker_party_id is optional -
+    none means the deal was made directly with the party."""
     conn = get_connection()
     cur = conn.cursor()
     booking_no = get_next_booking_no(conn)
-    amount = qty * rate
+    gst_amount = float(gst_amount or 0)
+    amount = qty * rate + gst_amount
     cur.execute(
         """INSERT INTO bookings
            (booking_no, voucher_type, date, party_id, quality_id, qty, rate, amount,
-            delivery_terms, status, delivered_qty, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?, 'Open', 0, ?)""",
+            delivery_terms, status, delivered_qty, created_at, credit_days, gst_amount, broker_party_id)
+           VALUES (?,?,?,?,?,?,?,?,?, 'Open', 0, ?, ?, ?, ?)""",
         (booking_no, voucher_type, date_, party_id, quality_id, qty, rate, amount,
-         delivery_terms, now_iso()),
+         delivery_terms, now_iso(), int(credit_days or 0), gst_amount, broker_party_id or None),
     )
     booking_id = cur.lastrowid
     conn.commit()
@@ -840,9 +877,11 @@ def list_bookings(status=None):
     cur = conn.cursor()
     query = """SELECT b.id, b.booking_no, b.voucher_type, b.date, p.name, q.name,
                       b.qty, b.rate, b.amount, b.delivery_terms, b.status, b.delivered_qty,
-                      b.party_id, b.quality_id
+                      b.party_id, b.quality_id, COALESCE(b.credit_days, 0), COALESCE(b.gst_amount, 0),
+                      b.broker_party_id, bp.name
                FROM bookings b
                LEFT JOIN parties p ON p.id = b.party_id
+               LEFT JOIN parties bp ON bp.id = b.broker_party_id
                LEFT JOIN quality q ON q.id = b.quality_id"""
     params = []
     if status:
@@ -854,8 +893,9 @@ def list_bookings(status=None):
     conn.close()
     results = []
     for (bid, bno, vtype, bdate, party_name, item_name, qty, rate, amount,
-         terms, status_, delivered_qty, party_id, quality_id) in rows:
+         terms, status_, delivered_qty, party_id, quality_id, credit_days, gst_amount, broker_id, broker_name) in rows:
         results.append({
+            "credit_days": credit_days, "gst_amount": gst_amount, "broker_party_id": broker_id, "broker_name": broker_name,
             "id": bid, "booking_display": format_booking_no(bno), "voucher_type": vtype,
             "date": bdate, "party_id": party_id, "quality_id": quality_id,
             "party_name": party_name, "item_name": item_name,
@@ -865,7 +905,8 @@ def list_bookings(status=None):
     return results
 
 
-def update_booking(booking_id, user_name, voucher_type, date_, party_id, quality_id, qty, rate, delivery_terms=""):
+def update_booking(booking_id, user_name, voucher_type, date_, party_id, quality_id, qty, rate, delivery_terms="",
+                   credit_days=None, gst_amount=None, broker_party_id=None, set_broker=False):
     """Correct an entered booking (Sale or Purchase) without deleting it.
 
     Rules: a cancelled booking can't be edited; once deliveries exist the
@@ -892,13 +933,19 @@ def update_booking(booking_id, user_name, voucher_type, date_, party_id, quality
     new_status = "Delivered" if delivered > 0 and delivered >= qty - 1e-9 else "Open"
     conn = get_connection()
     cur = conn.cursor()
-    old = {k: b[k] for k in ("voucher_type", "date", "party_id", "quality_id", "qty", "rate", "delivery_terms", "status")}
+    old = {k: b[k] for k in ("voucher_type", "date", "party_id", "quality_id", "qty", "rate", "delivery_terms", "status",
+                              "credit_days", "gst_amount", "broker_party_id")}
+    credit_days = b["credit_days"] if credit_days is None else int(credit_days or 0)
+    gst_amount = b["gst_amount"] if gst_amount is None else float(gst_amount or 0)
+    broker_party_id = (broker_party_id or None) if set_broker else b["broker_party_id"]
     cur.execute(
         """UPDATE bookings SET voucher_type = ?, date = ?, party_id = ?, quality_id = ?, qty = ?, rate = ?,
-           amount = ?, delivery_terms = ?, status = ? WHERE id = ?""",
-        (voucher_type, date_, party_id, quality_id, qty, rate, qty * rate, delivery_terms, new_status, booking_id))
+           amount = ?, delivery_terms = ?, status = ?, credit_days = ?, gst_amount = ?, broker_party_id = ? WHERE id = ?""",
+        (voucher_type, date_, party_id, quality_id, qty, rate, qty * rate + gst_amount, delivery_terms, new_status,
+         credit_days, gst_amount, broker_party_id, booking_id))
     new = {"voucher_type": voucher_type, "date": date_, "party_id": party_id, "quality_id": quality_id, "qty": qty,
-           "rate": rate, "delivery_terms": delivery_terms, "status": new_status}
+           "rate": rate, "delivery_terms": delivery_terms, "status": new_status, "credit_days": credit_days,
+           "gst_amount": gst_amount, "broker_party_id": broker_party_id}
     cur.execute(
         """INSERT INTO entry_audit (at, user_name, action, transaction_id, voucher_type, voucher_display, entry_date,
                                     old_values, new_values) VALUES (?,?,?,?,?,?,?,?,?)""",
@@ -914,9 +961,11 @@ def get_booking(booking_id):
     cur = conn.cursor()
     cur.execute(
         """SELECT b.id, b.booking_no, b.voucher_type, b.date, b.party_id, b.quality_id,
-                  p.name, q.name, b.qty, b.rate, b.amount, b.delivery_terms, b.status, b.delivered_qty
+                  p.name, q.name, b.qty, b.rate, b.amount, b.delivery_terms, b.status, b.delivered_qty,
+                  COALESCE(b.credit_days, 0), COALESCE(b.gst_amount, 0), b.broker_party_id, bp.name
            FROM bookings b
            LEFT JOIN parties p ON p.id = b.party_id
+           LEFT JOIN parties bp ON bp.id = b.broker_party_id
            LEFT JOIN quality q ON q.id = b.quality_id
            WHERE b.id = ?""",
         (booking_id,),
@@ -926,8 +975,9 @@ def get_booking(booking_id):
     if not row:
         return None
     (bid, bno, vtype, bdate, party_id, quality_id, party_name, item_name,
-     qty, rate, amount, terms, status_, delivered_qty) = row
+     qty, rate, amount, terms, status_, delivered_qty, credit_days, gst_amount, broker_id, broker_name) = row
     return {
+        "credit_days": credit_days, "gst_amount": gst_amount, "broker_party_id": broker_id, "broker_name": broker_name,
         "id": bid, "booking_display": format_booking_no(bno), "voucher_type": vtype,
         "date": bdate, "party_id": party_id, "quality_id": quality_id,
         "party_name": party_name, "item_name": item_name, "qty": qty, "rate": rate,
@@ -936,9 +986,9 @@ def get_booking(booking_id):
     }
 
 
-def deliver_booking(booking_id, deliver_qty, do_no="", credit_days=0, mode="Cash",
+def deliver_booking(booking_id, deliver_qty, do_no="", credit_days=None, mode="Cash",
                      cheque_no="", description="", delivery_date=None,
-                     broker_party_id=None, signature_data=None):
+                     broker_party_id=None, signature_data=None, gst_amount=None):
     """Converts (all or part of) a booking into a real Sale/Purchase
     transaction - the same kind of transaction the Purchase & Sale
     entry screen creates, so it flows into stock, the receivable/
@@ -954,6 +1004,16 @@ def deliver_booking(booking_id, deliver_qty, do_no="", credit_days=0, mode="Cash
 
     if delivery_date is None:
         delivery_date = date.today().isoformat()
+    assert_period_open(delivery_date)
+    # terms agreed on the booking carry over automatically (and can still be changed on the entry)
+    if credit_days is None or credit_days == "":
+        credit_days = booking["credit_days"]
+    if broker_party_id in (None, "", 0):
+        broker_party_id = booking["broker_party_id"]
+    if gst_amount is None or gst_amount == "":
+        # GST on the booking is spread over its quantity, so a part delivery carries its share
+        gst_amount = (booking["gst_amount"] or 0.0) * deliver_qty / booking["qty"] if booking["qty"] else 0.0
+    gst_amount = float(gst_amount or 0)
 
     conn = get_connection()
     cur = conn.cursor()
@@ -963,17 +1023,17 @@ def deliver_booking(booking_id, deliver_qty, do_no="", credit_days=0, mode="Cash
         row = cur.fetchone()
         broker_name = row[0] if row else None
     voucher_no = get_next_voucher_no(booking["voucher_type"], conn)
-    amount = deliver_qty * booking["rate"]
+    amount = deliver_qty * booking["rate"] + gst_amount
     cur.execute(
         """INSERT INTO transactions
            (date, voucher_type, voucher_no, do_no, party_id, broker, broker_party_id, quality_id, qty, rate,
-            amount, cash_or_cheque, cheque_no, description, credit_days, booking_id, signature_data, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            amount, cash_or_cheque, cheque_no, description, credit_days, booking_id, signature_data, created_at, gst_amount)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (delivery_date, booking["voucher_type"], voucher_no, do_no or booking["booking_display"],
          booking["party_id"], broker_name, broker_party_id, booking["quality_id"], deliver_qty,
          booking["rate"], amount, mode, cheque_no,
          description or f"Delivery against {booking['booking_display']}",
-         credit_days, booking_id, signature_data, now_iso()),
+         int(credit_days or 0), booking_id, signature_data, now_iso(), gst_amount),
     )
     new_txn_id = cur.lastrowid
 
@@ -994,7 +1054,8 @@ def get_booking_deliveries(booking_id):
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
-        """SELECT id, voucher_type, voucher_no, date, do_no, qty, rate, amount, cash_or_cheque, description
+        """SELECT id, voucher_type, voucher_no, date, do_no, qty, rate, amount, cash_or_cheque, description,
+                  COALESCE(gst_amount, 0), credit_days
            FROM transactions WHERE booking_id = ? ORDER BY date, id""",
         (booking_id,),
     )
@@ -1002,7 +1063,8 @@ def get_booking_deliveries(booking_id):
     conn.close()
     return [
         {"transaction_id": r[0], "voucher_display": format_voucher_no(r[1], r[2]), "date": r[3],
-         "do_no": r[4], "qty": r[5], "rate": r[6], "amount": r[7], "mode": r[8], "description": r[9]}
+         "do_no": r[4], "qty": r[5], "rate": r[6], "amount": r[7], "mode": r[8], "description": r[9],
+         "gst_amount": r[10], "credit_days": r[11]}
         for r in rows
     ]
 
@@ -1028,6 +1090,239 @@ def cancel_booking(booking_id):
 # payment up to as_of_date is the real, current outstanding balance,
 # invoice by invoice.
 # ---------------------------------------------------------------------
+
+# ---------------------------------------------------------------------
+# ONE net balance per party - the single source of truth.
+#
+#   net balance = opening + every debit posting - every credit posting
+#   (positive = the party owes us / Debit, negative = we owe them / Credit)
+#
+# Opening = the party's detailed opening entries when it has any (each
+# Receivable is a debit, each Payable a credit), otherwise its single
+# opening_balance figure. Debit postings: Sale, Payment, Contra Banam
+# (+ Expense / Capital Out on GL accounts); everything else is a credit.
+# The party ledger, the Payable and Receivable ledgers, Outstanding D.O,
+# the Parties list, the Trial Balance and the Balance Sheet ALL read this
+# one calculation, so they can never disagree.
+# ---------------------------------------------------------------------
+DEBIT_VOUCHER_TYPES = ("SALE", "PAYMENT", "CONTRA_DR", "EXPENSE", "CAPITAL_OUT", "CLOSING_LOSS")
+
+
+def _party_postings(cur, party_id, as_of=None):
+    """Returns (lump_opening, postings). lump_opening is the party's single
+    opening_balance figure (0 when detailed opening entries replace it).
+    postings: chronological dicts with side 'Dr'/'Cr', amount and details."""
+    cur.execute("SELECT opening_balance, created_at FROM parties WHERE id = ?", (party_id,))
+    prow = cur.fetchone()
+    lump = (prow[0] or 0.0) if prow else 0.0
+    created = str(prow[1])[:10] if prow and prow[1] else None
+    cur.execute("SELECT id, date, entry_type, reference, item_name, qty, rate, amount, credit_days "
+                "FROM opening_entries WHERE party_id = ? ORDER BY date, id", (party_id,))
+    opening_rows = cur.fetchall()
+    cur.execute(
+        """SELECT t.id, t.date, t.voucher_type, t.voucher_no, t.do_no, t.quality_id, q.name, t.qty, t.rate, t.amount,
+                  t.description, t.credit_days
+           FROM transactions t LEFT JOIN quality q ON q.id = t.quality_id
+           WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE' ORDER BY t.date, t.id""", (party_id,))
+    txn_rows = cur.fetchall()
+    posts = []
+    for (oid, odate, etype, ref, item, qty, rate, amount, cdays) in opening_rows:
+        posts.append({"kind": "opening", "sort_key": (odate or "", -1, oid), "date": odate, "side": "Dr" if etype == "receivable" else "Cr",
+                      "amount": amount or 0.0, "entry_type": etype, "reference": ref, "item_name": item, "qty": qty,
+                      "rate": rate, "credit_days": cdays or 0, "txn_id": None, "voucher_type": None, "voucher_no": None})
+    for i, (tid, tdate, vt, vno, do_no, qid, qname, qty, rate, amount, desc, cdays) in enumerate(txn_rows):
+        posts.append({"kind": "txn", "sort_key": (tdate or "", i, tid), "date": tdate,
+                      "side": "Dr" if vt in DEBIT_VOUCHER_TYPES else "Cr", "amount": amount or 0.0,
+                      "voucher_type": vt, "voucher_no": vno, "do_no": do_no, "quality_id": qid, "item_name": qname,
+                      "qty": qty, "rate": rate, "description": desc, "credit_days": cdays or 0, "txn_id": tid})
+    posts.sort(key=lambda p: p["sort_key"])
+    if as_of:
+        posts = [p for p in posts if (p["date"] or "") <= as_of]
+    return (0.0 if opening_rows else lump), posts, created, bool(opening_rows)
+
+
+def get_party_net_balance(party_id, as_of=None):
+    conn = get_connection()
+    cur = conn.cursor()
+    lump, posts, _created, _has = _party_postings(cur, party_id, as_of)
+    conn.close()
+    return lump + sum(p["amount"] if p["side"] == "Dr" else -p["amount"] for p in posts)
+
+
+def get_party_ledger(party_id):
+    """The party ledger: rows with a running balance, the closing balance and
+    the debit/credit totals. Used by the screen, the PDF and the Excel
+    export, so all three always show the same figures."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT name, city, phone, ntn, stn, address, opening_balance, party_type, name_ur FROM parties WHERE id = ?",
+                (party_id,))
+    prow = cur.fetchone()
+    if not prow:
+        conn.close()
+        return None
+    lump, posts, _created, _has = _party_postings(cur, party_id)
+    conn.close()
+    party = {"name": prow[0], "city": prow[1], "phone": prow[2], "ntn": prow[3], "stn": prow[4], "address": prow[5],
+             "opening_balance": prow[6] or 0.0, "type": prow[7], "name_ur": prow[8]}
+    balance = lump
+    rows, total_debit, total_credit = [], 0.0, 0.0
+    for p in posts:
+        amount = p["amount"]
+        if p["side"] == "Dr":
+            debit, credit = amount, 0
+            balance += amount
+            total_debit += amount
+        else:
+            debit, credit = 0, amount
+            balance -= amount
+            total_credit += amount
+        if p["kind"] == "opening":
+            ref = p["reference"] or "Opening"
+            rows.append({"date": p["date"], "ref": ref, "type": "Opening (Receivable)" if p["entry_type"] == "receivable" else "Opening (Payable)",
+                         "do_no": ref, "item": p["item_name"], "qty": p["qty"], "debit": debit, "credit": credit,
+                         "balance": balance, "description": ""})
+        else:
+            rows.append({"date": p["date"], "ref": format_voucher_no(p["voucher_type"], p["voucher_no"]), "type": p["voucher_type"],
+                         "do_no": p["do_no"], "item": p["item_name"], "qty": p["qty"], "debit": debit, "credit": credit,
+                         "balance": balance, "description": p["description"]})
+    return {"party": party, "rows": rows, "closing_balance": balance, "total_debit": total_debit,
+            "total_credit": total_credit, "lump_opening": lump}
+
+
+def balance_sheet_sections(bs):
+    """The Balance Sheet's rows per section, exactly as the screen lays them out and
+    ordered by the chosen sort - shared by the screen's data, the PDF and the Excel."""
+    import report_sort
+    nm, num = (lambda r: r[0]), (lambda r: r[1])
+    assets = [("Cash", bs["cash_balance"])] + [(f"Receivable — {r['name']}", r["amount"]) for r in bs["receivables"]] \
+        + [("Stock / Inventory", bs["stock_value"])]
+    liabilities = [(f"Payable — {p['name']}", p["amount"]) for p in bs["payables"]] or [("(none)", 0)]
+    equity = [("Capital Account", bs["capital"])] + [(f"Capital - {f['name']}", f["amount"]) for f in bs.get("founders", [])] \
+        + [("Opening Balance Equity", bs["opening_balance_equity"]), ("Retained Earnings", bs["retained_earnings"])]
+    return {"assets": report_sort.apply(assets, nm, num), "liabilities": report_sort.apply(liabilities, nm, num),
+            "equity": report_sort.apply(equity, nm, num)}
+
+
+def get_party_ledger_range(party_id, date_from=None, date_to=None):
+    """get_party_ledger for printing/export, optionally for a date range. The
+    opening balance becomes the balance carried in at date_from, and each row's
+    running balance is recomputed from it. Without a range it is identical to
+    get_party_ledger()."""
+    led = get_party_ledger(party_id)
+    if not led:
+        return None
+    import report_sort
+    ref, amt = (lambda r: r["ref"]), (lambda r: (r["debit"] or 0) + (r["credit"] or 0))
+    if not (date_from and date_to):
+        led["opening"] = led["lump_opening"]
+        led["rows"] = report_sort.apply(led["rows"], ref, amt)          # running balance stays as calculated
+        return led
+    before = [r for r in led["rows"] if (r["date"] or "") < date_from]
+    inside = [r for r in led["rows"] if date_from <= (r["date"] or "") <= date_to]
+    opening = led["lump_opening"] + sum((r["debit"] or 0) - (r["credit"] or 0) for r in before)
+    bal, td, tc, out = opening, 0.0, 0.0, []
+    for r in inside:
+        bal += (r["debit"] or 0) - (r["credit"] or 0)
+        td += r["debit"] or 0
+        tc += r["credit"] or 0
+        out.append(dict(r, balance=bal))
+    out = report_sort.apply(out, ref, amt)
+    return {"party": led["party"], "rows": out, "closing_balance": bal, "total_debit": td, "total_credit": tc,
+            "lump_opening": led["lump_opening"], "opening": opening}
+
+
+def get_effective_openings():
+    """{party_id: signed opening} - detailed opening entries when a party has
+    them (receivable +, payable -), else its single opening_balance."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, opening_balance FROM parties")
+    out = {r[0]: (r[1] or 0.0) for r in cur.fetchall()}
+    cur.execute("SELECT party_id, entry_type, SUM(amount) FROM opening_entries GROUP BY party_id, entry_type")
+    detailed = {}
+    for pid, et, amt in cur.fetchall():
+        detailed[pid] = detailed.get(pid, 0.0) + ((amt or 0.0) if et == "receivable" else -(amt or 0.0))
+    conn.close()
+    out.update(detailed)
+    return out
+
+
+def _net_aging(direction, as_of_date=None):
+    """Outstanding lines for the Receivable (direction='receivable') or
+    Payable ('payable') ledger, built from each party's NET balance.
+
+    Every posting is applied oldest-first: the opposite side first settles
+    the oldest open items, and anything left over carries forward (an
+    advance settles later items). A party appears only when its net balance
+    is on the right side - Debit for Receivable, Credit for Payable - and
+    its lines add up to exactly that net balance. A settled party (net 0)
+    never appears."""
+    if as_of_date is None:
+        as_of_date = date.today().isoformat()
+    elif hasattr(as_of_date, "isoformat"):
+        as_of_date = as_of_date.isoformat()
+    want = "Dr" if direction == "receivable" else "Cr"
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, name, phone, city FROM parties WHERE is_gl = 0 AND party_type NOT IN ('Expense', 'Bank', 'Broker', 'Founder & Capital') ORDER BY name")
+    parties = cur.fetchall()
+    results = []
+    for party_id, name, phone, city in parties:
+        lump, posts, created, _has = _party_postings(cur, party_id, as_of_date)
+        net = lump + sum(p["amount"] if p["side"] == "Dr" else -p["amount"] for p in posts)
+        if (want == "Dr" and net <= 0.005) or (want == "Cr" and net >= -0.005):
+            continue
+        items = []                       # open items on the wanted side, oldest first
+        if lump and ((lump > 0) == (want == "Dr")):
+            items.append({"p": {"kind": "lump", "date": created or as_of_date, "credit_days": 0, "txn_id": None,
+                                "voucher_no": None, "do_no": "Opening Balance"}, "full": abs(lump), "left": abs(lump)})
+            pool = 0.0
+        else:
+            pool = abs(lump) if lump else 0.0       # an opposite-side lump opening is an advance to offset later items
+        for p in posts:
+            if p["side"] == want:
+                left = p["amount"]
+                use = min(pool, left)
+                pool -= use
+                left -= use
+                items.append({"p": p, "full": p["amount"], "left": left})
+            else:
+                remaining = p["amount"]
+                for it in items:
+                    if remaining <= 1e-9:
+                        break
+                    if it["left"] > 1e-9:
+                        take = min(it["left"], remaining)
+                        it["left"] -= take
+                        remaining -= take
+                pool += remaining
+        for it in items:
+            if it["left"] <= 1e-9:
+                continue
+            p = it["p"]
+            vt = p.get("voucher_type")
+            if p["kind"] == "opening":
+                disp = p.get("reference") or "Opening Balance"
+            elif p["kind"] == "lump":
+                disp = "Opening Balance"
+            else:
+                disp = format_voucher_no(vt, p.get("voucher_no")) if p.get("voucher_no") is not None else (p.get("do_no") or "-")
+            due_date, status, days, is_overdue = compute_due_status(p.get("date") or as_of_date, p.get("credit_days"), as_of_date)
+            results.append({
+                "party_id": party_id, "party_name": name, "party_phone": phone, "party_city": (city or "").strip(),
+                "txn_id": p.get("txn_id"), "quality_id": p.get("quality_id"), "voucher_no": p.get("voucher_no") if p["kind"] == "txn" else None,
+                "voucher_type": vt, "voucher_display": disp, "date": p.get("date") or as_of_date, "do_no": p.get("do_no") or (p.get("reference") if p["kind"] == "opening" else None),
+                "item_name": (p.get("item_name") or "-"), "qty": p.get("qty"), "rate": p.get("rate"),
+                "full_amount": it["full"], "outstanding": it["left"], "credit_days": p.get("credit_days") or 0,
+                "due_date": due_date, "status": status, "days": days, "is_overdue": is_overdue,
+                "net_balance": net,
+            })
+    conn.close()
+    results.sort(key=lambda r: (r["party_name"], r["date"] or ""))
+    return results
+
+
 def _fifo_aging(invoice_voucher_type, settling_voucher_type, as_of_date=None):
     if as_of_date is None:
         as_of_date = date.today().isoformat()
@@ -1038,7 +1333,7 @@ def _fifo_aging(invoice_voucher_type, settling_voucher_type, as_of_date=None):
     cur = conn.cursor()
     cur.execute(
         "SELECT id, name, opening_balance, created_at, phone, city FROM parties "
-        "WHERE is_gl = 0 AND party_type NOT IN ('Expense', 'Bank', 'Broker') ORDER BY name"
+        "WHERE is_gl = 0 AND party_type NOT IN ('Expense', 'Bank', 'Broker', 'Founder & Capital') ORDER BY name"
     )
     parties = cur.fetchall()
 
@@ -1218,6 +1513,14 @@ def delete_transaction_logged(transaction_id, user_name):
     if not snap:
         conn.close()
         return None
+    if snap.get("closing_id"):
+        conn.close()
+        raise ValueError("This entry was made by a Period End Closing - reopen that period (Admin) to change it.")
+    try:
+        assert_period_open(snap.get("date"))
+    except ValueError:
+        conn.close()
+        raise
     _write_audit(cur, user_name, "deleted", snap, None)
     cur.execute("DELETE FROM transaction_cheques WHERE transaction_id = ?", (transaction_id,))
     cur.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
@@ -1240,6 +1543,16 @@ def update_transaction_logged(transaction_id, user_name, fields):
     if not old:
         conn.close()
         return None, None
+    if old.get("closing_id"):
+        conn.close()
+        raise ValueError("This entry was made by a Period End Closing - reopen that period (Admin) to change it.")
+    try:
+        assert_period_open(old.get("date"))
+        if fields.get("date"):
+            assert_period_open(fields["date"])
+    except ValueError:
+        conn.close()
+        raise
     fields = dict(fields)
     if "signed_amount" in fields and old["voucher_type"] in ("RECEIPT", "PAYMENT"):
         signed = float(fields.pop("signed_amount"))
@@ -1365,7 +1678,7 @@ def list_party_cities():
     party has none) - feeds the city filter dropdown."""
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("SELECT DISTINCT TRIM(city) FROM parties WHERE is_gl = 0 AND party_type NOT IN ('Expense','Bank','Broker')")
+    cur.execute("SELECT DISTINCT TRIM(city) FROM parties WHERE is_gl = 0 AND party_type NOT IN ('Expense','Bank','Broker','Founder & Capital')")
     vals = [r[0] for r in cur.fetchall()]
     conn.close()
     cities = sorted({v for v in vals if v}, key=str.lower)
@@ -1380,13 +1693,13 @@ def get_receivable_aging(as_of_date=None):
     applied oldest-invoice-first. This is the true, up-to-date
     receivable position - not just a raw list of every sale ever
     made."""
-    return _fifo_aging("SALE", "RECEIPT", as_of_date)
+    return _net_aging("receivable", as_of_date)
 
 
 def get_payable_aging(as_of_date=None):
     """Same idea for what you owe suppliers: every PURCHASE invoice
     still unpaid, net of every PAYMENT, oldest-first."""
-    return _fifo_aging("PURCHASE", "PAYMENT", as_of_date)
+    return _net_aging("payable", as_of_date)
 
 
 # ---------------------------------------------------------------------
@@ -1500,6 +1813,12 @@ def get_cash_taccount(date_from, date_to):
         else:
             debit_entries.append(entry)
 
+    import report_sort
+    def _sorted_side(entries):          # b/f stays first; real entries follow the chosen order
+        head = [e for e in entries if e["ref"] == "b/f"]
+        mid = [e for e in entries if e["ref"] != "b/f"]
+        return head + report_sort.apply(mid, lambda e: e["party"], lambda e: e["amount"])
+    credit_entries, debit_entries = _sorted_side(credit_entries), _sorted_side(debit_entries)
     total_credit = sum(e["amount"] for e in credit_entries)
     total_debit = sum(e["amount"] for e in debit_entries)
 
@@ -1706,10 +2025,13 @@ def get_balance_sheet(as_of_date=None):
 
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("SELECT id, name FROM parties WHERE is_gl = 0")
-    party_rows = cur.fetchall()
-    cur.execute("SELECT COALESCE(SUM(opening_balance), 0) FROM parties WHERE is_gl = 0")
-    total_party_opening = cur.fetchone()[0] or 0.0
+    cur.execute("SELECT id, name, party_type FROM parties WHERE is_gl = 0")
+    all_party_rows = cur.fetchall()
+    party_rows = [(pid, nm) for pid, nm, pt in all_party_rows if pt != FOUNDER_TYPE]
+    founder_rows = [(pid, nm) for pid, nm, pt in all_party_rows if pt == FOUNDER_TYPE]
+    eff_open = get_effective_openings()
+    cur.execute("SELECT id FROM parties WHERE is_gl = 0")
+    total_party_opening = sum(eff_open.get(r[0], 0.0) for r in cur.fetchall())
     cur.execute("SELECT COALESCE(SUM(opening_balance * purchase_rate), 0) FROM quality "
                 "WHERE opening_balance > 0 AND purchase_rate > 0")
     opening_stock_equity = cur.fetchone()[0] or 0.0
@@ -1750,7 +2072,19 @@ def get_balance_sheet(as_of_date=None):
     total_assets = cash_balance + sum(r["amount"] for r in receivables) + stock_value
     total_liabilities = sum(p["amount"] for p in payables)
     opening_balance_equity = total_party_opening + opening_cash + opening_stock_equity
-    total_equity = capital["net_capital"] + opening_balance_equity + profit["net_profit"]
+    # Founder & Capital parties: a founder's (credit) balance IS the company's capital,
+    # carried straight from the same net balance every other screen uses
+    founders = [{"name": nm, "amount": -get_party_balance(pid)} for pid, nm in founder_rows]
+    founders_total = sum(f["amount"] for f in founders)
+    cconn = get_connection()
+    crow = cconn.execute("SELECT voucher_type, SUM(amount) FROM transactions WHERE voucher_type IN ('CLOSING_PROFIT','CLOSING_LOSS') "
+                         "AND date <= ? GROUP BY voucher_type", (as_of_date,)).fetchall()
+    cconn.close()
+    closed = {r[0]: (r[1] or 0.0) for r in crow}
+    closed_net = closed.get("CLOSING_PROFIT", 0.0) - closed.get("CLOSING_LOSS", 0.0)
+    # profit already moved into capital by a period closing is no longer "retained"
+    retained_earnings = profit["net_profit"] - closed_net
+    total_equity = capital["net_capital"] + founders_total + opening_balance_equity + retained_earnings
 
     return {
         "as_of_date": as_of_date,
@@ -1761,8 +2095,9 @@ def get_balance_sheet(as_of_date=None):
         "payables": payables,
         "total_liabilities": total_liabilities,
         "capital": capital["net_capital"],
+        "founders": founders,
         "opening_balance_equity": opening_balance_equity,
-        "retained_earnings": profit["net_profit"],
+        "retained_earnings": retained_earnings,
         "total_equity": total_equity,
         "total_liabilities_and_equity": total_liabilities + total_equity,
     }
@@ -1799,7 +2134,8 @@ def get_trial_balance():
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT id, name, opening_balance FROM parties ORDER BY name")
-    party_rows = cur.fetchall()
+    eff_open = get_effective_openings()
+    party_rows = [(pid, nm, eff_open.get(pid, ob or 0.0)) for pid, nm, ob in cur.fetchall()]
 
     cur.execute("SELECT party_id, voucher_type, SUM(amount) FROM transactions GROUP BY party_id, voucher_type")
     per_party_sums = {}
@@ -1831,14 +2167,16 @@ def get_trial_balance():
         # on); CONTRA_CR/CAPITAL_IN sit on the credit side. For an
         # ordinary customer/supplier these are all just 0.
         debit = (max(opening_balance, 0)
-                 + sums.get("SALE", 0.0) + sums.get("PAYMENT", 0.0)
+                 + sums.get("SALE", 0.0) + sums.get("PAYMENT", 0.0) + sums.get("CLOSING_LOSS", 0.0)
                  + sums.get("CONTRA_DR", 0.0) + sums.get("EXPENSE", 0.0) + sums.get("CAPITAL_OUT", 0.0))
         credit = (max(-opening_balance, 0)
-                  + sums.get("PURCHASE", 0.0) + sums.get("RECEIPT", 0.0)
+                  + sums.get("PURCHASE", 0.0) + sums.get("RECEIPT", 0.0) + sums.get("CLOSING_PROFIT", 0.0)
                   + sums.get("CONTRA_CR", 0.0) + sums.get("CAPITAL_IN", 0.0))
         add_row(name, debit, credit)
 
     # --- the missing counter-accounts (see docstring-style comment above) ---
+    # period-end closings move profit/loss out of Profit & Loss into the founders' capital
+    add_row("Profit & Loss (period closings)", global_sums.get("CLOSING_PROFIT", 0.0), global_sums.get("CLOSING_LOSS", 0.0))
     add_row("Sales Account", 0.0, global_sums.get("SALE", 0.0))
     add_row("Purchase Account", global_sums.get("PURCHASE", 0.0), 0.0)
 
@@ -1902,6 +2240,7 @@ def create_contra_entry(date_, legs, description=""):
     Every leg shares one reference number. Raises ValueError if the
     entry doesn't balance (total Dr must equal total Cr)."""
     _validate_contra_legs(legs)
+    assert_period_open(date_)
 
     conn = get_connection()
     cur = conn.cursor()
@@ -1947,6 +2286,12 @@ def update_contra_entry(voucher_no, date_, legs, description=""):
     """Replaces every leg of an existing contra voucher, keeping its
     reference number. Same validation as create_contra_entry()."""
     _validate_contra_legs(legs)
+    assert_period_open(date_)
+    _c = get_connection()
+    _old = _c.execute("SELECT date FROM transactions WHERE voucher_no = ? AND voucher_type IN ('CONTRA_DR','CONTRA_CR') LIMIT 1", (voucher_no,)).fetchone()
+    _c.close()
+    if _old:
+        assert_period_open(_old[0])
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT created_at FROM transactions WHERE voucher_no = ? "
@@ -1971,6 +2316,11 @@ def update_contra_entry(voucher_no, date_, legs, description=""):
 
 
 def delete_contra_entry(voucher_no):
+    conn = get_connection()
+    _old = conn.execute("SELECT date FROM transactions WHERE voucher_no = ? AND voucher_type IN ('CONTRA_DR','CONTRA_CR') LIMIT 1", (voucher_no,)).fetchone()
+    conn.close()
+    if _old:
+        assert_period_open(_old[0])
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("DELETE FROM transactions WHERE voucher_no = ? AND voucher_type IN ('CONTRA_DR','CONTRA_CR')",
@@ -3951,3 +4301,196 @@ def hardware_total_expenses():
 if __name__ == "__main__":
     init_db()
     print(f"Database ready at {DB_PATH}")
+
+
+def get_pending_bookings_overview(voucher_type="SALE"):
+    """Open bookings of one kind grouped by party: how many bookings each party
+    has pending, the rate, and the total pending quantity. Used by the
+    overview page and its printout."""
+    parties, order = {}, []
+    for b in list_bookings(status="Open"):
+        if b["voucher_type"] != voucher_type or b["remaining_qty"] <= 1e-9:
+            continue
+        pid = b["party_id"]
+        if pid not in parties:
+            order.append(pid)
+            parties[pid] = {"party_id": pid, "party_name": b["party_name"], "bookings": []}
+        parties[pid]["bookings"].append(b)
+    out = []
+    for pid in order:
+        g = parties[pid]
+        bs = g["bookings"]
+        pending = sum(x["remaining_qty"] for x in bs)
+        rates = sorted({x["rate"] for x in bs})
+        g["count"] = len(bs)
+        g["pending_qty"] = pending
+        g["rate"] = (sum(x["rate"] * x["remaining_qty"] for x in bs) / pending) if pending else 0
+        g["rate_text"] = f"{rates[0]:,.2f}" if len(rates) == 1 else f"{rates[0]:,.2f} - {rates[-1]:,.2f}"
+        out.append(g)
+    out.sort(key=lambda g: (g["party_name"] or "").lower())
+    return {"voucher_type": voucher_type, "parties": out, "total_pending": sum(g["pending_qty"] for g in out),
+            "total_bookings": sum(g["count"] for g in out)}
+
+
+def get_booking_ledger(booking_id):
+    """One booking with each purchase/sale made against it and the pending
+    balance (booked quantity minus quantity delivered so far) after each."""
+    b = get_booking(booking_id)
+    if not b:
+        return None
+    deliveries = get_booking_deliveries(booking_id)
+    bal = b["qty"]
+    for d in deliveries:
+        bal -= d["qty"] or 0
+        d["balance"] = bal
+        d["party_name"] = b["party_name"]
+    b["pending_qty"] = b["qty"] - sum((d["qty"] or 0) for d in deliveries)
+    return {"booking": b, "deliveries": deliveries}
+
+
+# ---------------------------------------------------------------------
+# Founder & Capital parties and Period End Closing
+# ---------------------------------------------------------------------
+def get_founders():
+    """Founder & Capital parties with their capital (credit balance as +)."""
+    conn = get_connection()
+    rows = conn.execute("SELECT id, name FROM parties WHERE party_type = ? AND is_gl = 0 ORDER BY name", (FOUNDER_TYPE,)).fetchall()
+    conn.close()
+    return [{"id": pid, "name": nm, "capital": -get_party_balance(pid)} for pid, nm in rows]
+
+
+def get_closed_periods(include_reopened=False):
+    conn = get_connection()
+    q = "SELECT id, date_from, date_to, kind, net_profit, split, entries, closed_at, closed_by, reopened_at, reopened_by FROM period_closings"
+    if not include_reopened:
+        q += " WHERE reopened_at IS NULL"
+    q += " ORDER BY date_to DESC, id DESC"
+    rows = conn.execute(q).fetchall()
+    conn.close()
+    cols = ["id", "date_from", "date_to", "kind", "net_profit", "split", "entries", "closed_at", "closed_by", "reopened_at", "reopened_by"]
+    out = []
+    for r in rows:
+        x = dict(zip(cols, r))
+        x["split"] = _json.loads(x["split"]) if x["split"] else []
+        x["entries"] = _json.loads(x["entries"]) if x["entries"] else []
+        out.append(x)
+    return out
+
+
+def assert_period_open(date_str):
+    """Raises ValueError if date_str falls inside a closed period - entries
+    dated there can't be added, edited or deleted (the period is locked)."""
+    if not date_str:
+        return
+    conn = get_connection()
+    row = conn.execute("SELECT date_from, date_to FROM period_closings WHERE reopened_at IS NULL AND ? BETWEEN date_from AND date_to",
+                       (str(date_str)[:10],)).fetchone()
+    conn.close()
+    if row:
+        raise ValueError(f"The period {row[0]} to {row[1]} has been closed, so entries dated inside it can't be "
+                         "added, changed or deleted. An Admin can reopen the period if it really must change.")
+
+
+def _closing_entries(profit):
+    """The accounting entries behind a closing, as shown on screen."""
+    sales = profit["total_sales"]
+    net = profit["net_profit"]
+    expenses = sales - net
+    entries = [
+        {"step": 1, "text": "Close all Income accounts", "debit": "Income (Sales)", "credit": "Profit & Loss", "amount": round(sales, 2)},
+        {"step": 2, "text": "Close all Expense accounts (cost of goods sold + expenses)", "debit": "Profit & Loss", "credit": "Expenses", "amount": round(expenses, 2)},
+    ]
+    if net >= 0:
+        entries.append({"step": 3, "text": "Move the profit to Capital", "debit": "Profit & Loss", "credit": "Capital (Founder)", "amount": round(net, 2)})
+    else:
+        entries.append({"step": 3, "text": "Move the loss to Capital", "debit": "Capital (Founder)", "credit": "Profit & Loss", "amount": round(-net, 2)})
+    return entries
+
+
+def _split_shares(net, founders, split):
+    """split: {founder_id: percent}; default = equal. The last founder takes the rounding remainder."""
+    if not founders:
+        return []
+    pct = {f["id"]: float((split or {}).get(str(f["id"]), (split or {}).get(f["id"], 0)) or 0) for f in founders}
+    if not any(pct.values()):
+        pct = {f["id"]: 100.0 / len(founders) for f in founders}
+    total_pct = sum(pct.values())
+    if abs(total_pct - 100.0) > 0.01:
+        raise ValueError(f"The profit/loss split must add up to 100% (it adds up to {total_pct:g}%).")
+    shares, used = [], 0.0
+    for i, f in enumerate(founders):
+        amt = round(net * pct[f["id"]] / 100.0, 2) if i < len(founders) - 1 else round(net - used, 2)
+        used += amt
+        shares.append({"founder_id": f["id"], "name": f["name"], "percent": round(pct[f["id"]], 4), "amount": amt})
+    return shares
+
+
+def preview_period_closing(date_from, date_to, split=None):
+    profit = get_profit_summary(date_from, date_to)
+    founders = get_founders()
+    net = round(profit["net_profit"], 2)
+    return {"date_from": date_from, "date_to": date_to, "net_profit": net, "profit": profit,
+            "entries": _closing_entries(profit), "founders": founders,
+            "shares": _split_shares(net, founders, split) if founders else []}
+
+
+def close_period(date_from, date_to, split, user_name):
+    """Transfers the period's net profit/loss to the Founder & Capital parties
+    (profit adds to, loss reduces their capital - split by the agreed ratio)
+    and locks the period. No cash or bank entry is made."""
+    if not date_from or not date_to or date_from > date_to:
+        raise ValueError("Choose the first and last day of the period to close.")
+    if date_to > date.today().isoformat():
+        raise ValueError("A period can only be closed once its last day has passed.")
+    if not get_founders():
+        raise ValueError("Add a Founder & Capital party first - the profit or loss is moved into that party's capital.")
+    conn = get_connection()
+    overlap = conn.execute("SELECT date_from, date_to FROM period_closings WHERE reopened_at IS NULL AND date_from <= ? AND date_to >= ?",
+                           (date_to, date_from)).fetchone()
+    conn.close()
+    if overlap:
+        raise ValueError(f"This overlaps the already closed period {overlap[0]} to {overlap[1]}.")
+    pv = preview_period_closing(date_from, date_to, split)
+    kind = "year" if (date_from[5:] == "01-01" and date_to[5:] == "12-31") else ("month" if date_from[:7] == date_to[:7] else "custom")
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("INSERT INTO period_closings (date_from, date_to, kind, net_profit, split, entries, closed_at, closed_by) VALUES (?,?,?,?,?,?,?,?)",
+                (date_from, date_to, kind, pv["net_profit"], _json.dumps(pv["shares"]), _json.dumps(pv["entries"]), now_iso(), user_name or ""))
+    cid = cur.lastrowid
+    for sh in pv["shares"]:
+        if abs(sh["amount"]) < 0.005:
+            continue
+        vt = "CLOSING_PROFIT" if sh["amount"] > 0 else "CLOSING_LOSS"
+        vno = get_next_voucher_no(vt, conn)
+        cur.execute("""INSERT INTO transactions (date, voucher_type, voucher_no, party_id, amount, description, created_at, closing_id)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (date_to, vt, vno, sh["founder_id"], abs(sh["amount"]),
+                     f"Period end closing {date_from} to {date_to} ({sh['percent']:g}%)", now_iso(), cid))
+    cur.execute("""INSERT INTO entry_audit (at, user_name, action, transaction_id, voucher_type, voucher_display, entry_date, old_values, new_values)
+                   VALUES (?,?,?,?,?,?,?,?,?)""", (now_iso(), user_name or "", "closed", None, "CLOSING", f"PEC #{cid}", date_to, None,
+                                                  _json.dumps({"from": date_from, "to": date_to, "net_profit": pv["net_profit"]})))
+    conn.commit()
+    conn.close()
+    return cid
+
+
+def reopen_period(closing_id, user_name):
+    """Admin undo: only the most recent closing can be reopened (so periods are reopened
+    newest first). Removes its capital entries and unlocks the period."""
+    conn = get_connection()
+    cur = conn.cursor()
+    row = cur.execute("SELECT id, date_from, date_to FROM period_closings WHERE id = ? AND reopened_at IS NULL", (closing_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise ValueError("That closing was not found or is already reopened.")
+    later = cur.execute("SELECT 1 FROM period_closings WHERE reopened_at IS NULL AND date_to > ?", (row[2],)).fetchone()
+    if later:
+        conn.close()
+        raise ValueError("A later period is closed too - reopen the most recent closing first.")
+    cur.execute("DELETE FROM transactions WHERE closing_id = ?", (closing_id,))
+    cur.execute("UPDATE period_closings SET reopened_at = ?, reopened_by = ? WHERE id = ?", (now_iso(), user_name or "", closing_id))
+    cur.execute("""INSERT INTO entry_audit (at, user_name, action, transaction_id, voucher_type, voucher_display, entry_date, old_values, new_values)
+                   VALUES (?,?,?,?,?,?,?,?,?)""", (now_iso(), user_name or "", "reopened", None, "CLOSING", f"PEC #{closing_id}", row[2], None,
+                                                  _json.dumps({"from": row[1], "to": row[2]})))
+    conn.commit()
+    conn.close()

@@ -127,6 +127,9 @@
     const [rate, setRate] = React.useState("");
     const [qty, setQty] = React.useState("");
     const [wantSignature, setWantSignature] = React.useState(false);
+    // credit days and GST: carried over from a picked booking, still editable here
+    const [creditDays, setCreditDays] = React.useState("0");
+    const [gst, setGst] = React.useState("");
     // an open booking picked from the "Against booking" field - fills
     // this same entry (party, item, rate, remaining qty) instead of a
     // separate deliver dialog, so a description etc. can still be added
@@ -146,6 +149,9 @@
       if (b) {
         setQty(String(b.remaining_qty));
         setRate(String(b.rate));
+        setCreditDays(String(b.credit_days || 0));
+        // the booking's GST is spread over its quantity - this entry carries its share
+        setGst(b.gst_amount ? String(Math.round((b.gst_amount * b.remaining_qty / b.qty) * 100) / 100) : "");
       }
     }
 
@@ -156,7 +162,7 @@
       setBooking(null);
     }
 
-    const amount = (parseFloat(qty) || 0) * (parseFloat(rate) || 0);
+    const amount = (parseFloat(qty) || 0) * (parseFloat(rate) || 0) + (parseFloat(gst) || 0);   // GST entered is added to the total
 
     function hasRequiredFields() {
       // DS.Input's `required` prop only draws the red label asterisk -
@@ -245,7 +251,7 @@
           h(
             "div",
             { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(180px, 1fr))", gap: "20px", marginTop: "20px" } },
-            h(ComboboxField, { name: "broker_party_id", label: "Broker", options: brokerOptions, placeholder: "None" }),
+            h(ComboboxField, { key: "broker-" + (booking ? booking.id : "none"), name: "broker_party_id", label: "Broker (optional - blank = direct deal)", options: brokerOptions, defaultValue: booking && booking.broker_party_id ? booking.broker_party_id : undefined, placeholder: "None" }),
             // keyed on the picked booking so picking one remounts these
             // two pickers already set to that booking's party and item
             h(ComboboxField, {
@@ -285,12 +291,13 @@
               value: qty, onChange: (e) => setQty(e.target.value), onKeyDown: focusNextOnEnter,
             }),
             h(Input, { label: "Rate", name: "rate", required: step === 1, type: "number", step: "0.01", value: rate, readOnly: !!booking, onChange: (e) => setRate(e.target.value), onKeyDown: focusNextOnEnter }),
-            h(Input, { label: "Amount", prefix: "Rs", readOnly: true, value: amount ? amount.toLocaleString("en-PK") : "" })
+            h(Input, { label: "Amount (incl. GST)", prefix: "Rs", readOnly: true, value: amount ? amount.toLocaleString("en-PK") : "" })
           ),
           h(
             "div",
             { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(180px, 1fr))", gap: "20px", marginTop: "20px" } },
-            h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: 0, onKeyDown: focusNextOnEnter }),
+            h(Input, { label: "Credit Days", name: "credit_days", type: "number", value: creditDays, onChange: (e) => setCreditDays(e.target.value), onKeyDown: focusNextOnEnter }),
+            h(Input, { label: "GST amount (empty = cash contract, no GST)", name: "gst_amount", type: "number", step: "0.01", value: gst, onChange: (e) => setGst(e.target.value), onKeyDown: focusNextOnEnter }),
             h(
               "div",
               { style: { display: "flex", flexDirection: "column", gap: "6px" } },

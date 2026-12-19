@@ -2088,6 +2088,9 @@ def parties():
             # brokerage is tracked only on the Brokerage page - a broker
             # never carries a receivable/payable balance here
             balance, status = 0.0, "Brokerage"
+        elif ptype == db.FOUNDER_TYPE:
+            # a founder's (credit) balance IS the company's capital
+            balance, status = db.get_party_balance(pid), "Capital"
         elif ptype == "Expense":
             # an expense head's balance is what's been spent on it
             balance, status = expense_totals.get(pid, 0.0), "Expense"
@@ -2364,6 +2367,12 @@ def transactions():
     cur = conn.cursor()
 
     if request.method == "POST":
+        try:
+            db.assert_period_open(request.form.get("date") or date.today().isoformat())
+        except ValueError as exc:
+            conn.close()
+            flash(str(exc), "error")
+            return redirect(url_for("transactions"))
         voucher_type = request.form.get("voucher_type")
         signature_data = request.form.get("signature_data", "").strip() or None
         broker_party_id = request.form.get("broker_party_id") or None
@@ -2383,12 +2392,13 @@ def transactions():
                 new_id = db.deliver_booking(
                     booking_id, float(request.form.get("qty") or 0),
                     do_no=request.form.get("do_no", "").strip(),
-                    credit_days=int(request.form.get("credit_days") or 0),
+                    credit_days=(int(request.form.get("credit_days")) if request.form.get("credit_days", "").strip() != "" else None),
                     mode=request.form.get("mode", "Cash"),
                     cheque_no=request.form.get("cheque_no", "").strip(),
                     description=request.form.get("description", "").strip(),
                     delivery_date=request.form.get("date") or None,
                     broker_party_id=broker_party_id, signature_data=signature_data,
+                    gst_amount=(float(request.form.get("gst_amount")) if request.form.get("gst_amount", "").strip() != "" else None),
                 )
             except ValueError as exc:
                 flash(str(exc), "error")
@@ -2400,7 +2410,8 @@ def transactions():
         quality_id = int(request.form.get("quality_id"))
         qty = float(request.form.get("qty") or 0)
         rate = float(request.form.get("rate") or 0)
-        amount = qty * rate
+        gst_amount = float(request.form.get("gst_amount") or 0)     # blank = cash contract, no GST
+        amount = qty * rate + gst_amount                               # GST entered is added to the total
         broker_name = ""
         if broker_party_id:
             cur.execute("SELECT name FROM parties WHERE id = ?", (broker_party_id,))
@@ -2410,13 +2421,13 @@ def transactions():
         cur.execute(
             """INSERT INTO transactions
                (date, voucher_type, voucher_no, do_no, party_id, broker, broker_party_id, quality_id,
-                qty, rate, amount, cash_or_cheque, cheque_no, description, credit_days, signature_data, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                qty, rate, amount, cash_or_cheque, cheque_no, description, credit_days, signature_data, created_at, gst_amount)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (request.form.get("date"), voucher_type, voucher_no, request.form.get("do_no", "").strip(),
              party_id, broker_name, broker_party_id, quality_id, qty, rate, amount,
              request.form.get("mode", "Cash"), request.form.get("cheque_no", "").strip(),
              request.form.get("description", "").strip(), int(request.form.get("credit_days") or 0),
-             signature_data, db.now_iso()),
+             signature_data, db.now_iso(), gst_amount),
         )
         new_id = cur.lastrowid
         conn.commit()
@@ -2499,13 +2510,16 @@ def bookings():
             flash("Quantity and rate must be positive numbers.", "error")
             return redirect(url_for("bookings"))
 
-        db.create_booking(
+        broker_id = request.form.get("broker_party_id") or None
+        new_id = db.create_booking(
             request.form.get("voucher_type"), request.form.get("date"),
             int(request.form.get("party_id")), int(request.form.get("quality_id")),
             qty, rate, request.form.get("delivery_terms", "").strip(),
+            credit_days=int(request.form.get("credit_days") or 0), gst_amount=float(request.form.get("gst_amount") or 0),
+            broker_party_id=int(broker_id) if broker_id else None,
         )
         flash("Booking created.", "success")
-        return redirect(url_for("bookings"))
+        return redirect(url_for("bookings", saved_booking=new_id))
 
     conn = db.get_connection()
     cur = conn.cursor()
@@ -2513,6 +2527,8 @@ def bookings():
     parties_list = [{"id": r[0], "name": r[1], "type": r[2]} for r in cur.fetchall()]
     cur.execute("SELECT id, name FROM quality ORDER BY name")
     items = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
+    cur.execute("SELECT id, name FROM parties WHERE party_type = 'Broker' ORDER BY name")
+    brokers_list = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
     conn.close()
 
     status_filter = request.args.get("status", "Open")
@@ -2539,7 +2555,8 @@ def bookings():
             saved_voucher = {"id": saved_id, "voucher": db.format_voucher_no(row[0], row[1])}
 
     return render_template("app/bookings.html", parties=parties_list, items=items, bookings=all_bookings,
-                            edit_id=request.args.get("edit", 0, type=int),
+                            edit_id=request.args.get("edit", 0, type=int), brokers=brokers_list,
+                            saved_booking=db.get_booking(request.args.get("saved_booking", 0, type=int)) if request.args.get("saved_booking", 0, type=int) else None,
                             today=date.today().isoformat(), status_filter=status_filter,
                             saved_voucher=saved_voucher, search_q=search_q)
 
@@ -2547,12 +2564,48 @@ def bookings():
 @app.route("/bookings/<int:booking_id>")
 @company_required
 def booking_detail(booking_id):
-    booking = db.get_booking(booking_id)
-    if not booking:
+    """The booking ledger: booking details, each purchase/sale against it and
+    the running pending balance."""
+    led = db.get_booking_ledger(booking_id)
+    if not led:
         flash("Booking not found.", "error")
         return redirect(url_for("bookings"))
-    deliveries = db.get_booking_deliveries(booking_id)
-    return render_template("app/booking_detail.html", booking=booking, deliveries=deliveries)
+    return render_template("app/booking_detail.html", booking=led["booking"], deliveries=led["deliveries"])
+
+
+@app.route("/bookings/overview")
+@company_required
+def bookings_overview():
+    vt = "PURCHASE" if request.args.get("type") == "PURCHASE" else "SALE"
+    return render_template("app/bookings_overview.html", overview=db.get_pending_bookings_overview(vt), vtype=vt)
+
+
+def _send_booking_pdf(maker, *args):
+    try:
+        import booking_print
+        return send_file(getattr(booking_print, maker)(*args), as_attachment=False)
+    except Exception as exc:
+        flash(f"Couldn't generate PDF: {exc}", "error")
+        return redirect(url_for("bookings"))
+
+
+@app.route("/bookings/<int:booking_id>/print")
+@company_required
+def print_booking(booking_id):
+    """Booking confirmation: the Purchase Order (PO) or the Sale Order."""
+    return _send_booking_pdf("generate_booking_confirmation_pdf", booking_id)
+
+
+@app.route("/bookings/<int:booking_id>/ledger-print")
+@company_required
+def print_booking_ledger(booking_id):
+    return _send_booking_pdf("generate_booking_ledger_pdf", booking_id)
+
+
+@app.route("/bookings/overview/print")
+@company_required
+def print_bookings_overview():
+    return _send_booking_pdf("generate_pending_overview_pdf", "PURCHASE" if request.args.get("type") == "PURCHASE" else "SALE")
 
 
 @app.route("/bookings/<int:booking_id>/edit", methods=["POST"])
@@ -2565,7 +2618,9 @@ def edit_booking(booking_id):
             booking_id, g.user["username"], request.form.get("voucher_type"), request.form.get("date"),
             int(request.form.get("party_id")), int(request.form.get("quality_id")),
             float(request.form.get("qty") or 0), float(request.form.get("rate") or 0),
-            request.form.get("delivery_terms", "").strip())
+            request.form.get("delivery_terms", "").strip(),
+            credit_days=int(request.form.get("credit_days") or 0), gst_amount=float(request.form.get("gst_amount") or 0),
+            broker_party_id=int(request.form.get("broker_party_id")) if request.form.get("broker_party_id") else None, set_broker=True)
         flash("Booking updated.", "success")
     except (ValueError, TypeError) as exc:
         flash(str(exc) if isinstance(exc, ValueError) and str(exc) else "Please fill every required field with valid values.", "error")
@@ -2580,10 +2635,11 @@ def deliver_booking(booking_id):
         new_id = db.deliver_booking(
             booking_id, deliver_qty,
             do_no=request.form.get("do_no", "").strip(),
-            credit_days=int(request.form.get("credit_days") or 0),
+            credit_days=(int(request.form.get("credit_days")) if request.form.get("credit_days", "").strip() != "" else None),
             mode=request.form.get("mode", "Cash"),
             cheque_no=request.form.get("cheque_no", "").strip(),
             delivery_date=request.form.get("delivery_date") or None,
+            gst_amount=(float(request.form.get("gst_amount")) if request.form.get("gst_amount", "").strip() != "" else None),
         )
         flash("Delivery recorded and posted to the ledger.", "success")
         if request.form.get("return_to") == "transactions":
@@ -2614,6 +2670,12 @@ def recovery():
     cur = conn.cursor()
 
     if request.method == "POST":
+        try:
+            db.assert_period_open(request.form.get("date") or date.today().isoformat())
+        except ValueError as exc:
+            conn.close()
+            flash(str(exc), "error")
+            return redirect(url_for("recovery"))
         voucher_type = request.form.get("voucher_type")
         party_id = int(request.form.get("party_id"))
         mode = request.form.get("mode", "Cash")
@@ -2737,6 +2799,12 @@ def capital_expense():
 
     if request.method == "POST":
         kind = request.form.get("kind")  # 'expense' or 'capital'
+        try:
+            db.assert_period_open(request.form.get("date") or date.today().isoformat())
+        except ValueError as exc:
+            conn.close()
+            flash(str(exc), "error")
+            return redirect(url_for("capital_expense"))
         amount = float(request.form.get("amount") or 0)
         if kind == "expense":
             category = request.form.get("category", "Home")
@@ -2751,7 +2819,21 @@ def capital_expense():
             voucher_type = "EXPENSE"
         else:
             direction = request.form.get("direction", "CAPITAL_IN")
-            party_id = db.get_gl_party_id(db.GL_CAPITAL, conn)
+            # With Founder & Capital parties set up, new capital is understood as coming from
+            # (or going back to) a founder: cash moves by the amount and that founder's
+            # capital balance moves by the same amount. With none, the old Capital Account is used.
+            founders = db.get_founders()
+            if founders:
+                fid = request.form.get("founder_id", type=int)
+                if fid is None and len(founders) == 1:
+                    fid = founders[0]["id"]
+                if fid not in {f["id"] for f in founders}:
+                    conn.close()
+                    flash("Choose which founder this capital belongs to.", "error")
+                    return redirect(url_for("capital_expense"))
+                party_id = fid
+            else:
+                party_id = db.get_gl_party_id(db.GL_CAPITAL, conn)
             voucher_type = direction
 
         voucher_no = db.get_next_voucher_no(voucher_type, conn)
@@ -2800,7 +2882,7 @@ def capital_expense():
         saved_voucher = next((e for e in expenses if e["id"] == saved_id), None) or \
             next((c for c in capital_entries if c["id"] == saved_id), None)
 
-    return render_template("app/capital_expense.html", expenses=expenses, capital=capital,
+    return render_template("app/capital_expense.html", expenses=expenses, capital=capital, founders=db.get_founders(),
                             capital_entries=capital_entries, today=date.today().isoformat(),
                             saved_voucher=saved_voucher, expense_accounts=expense_accounts)
 
@@ -2841,10 +2923,22 @@ def edit_transaction(transaction_id):
             if v_type in ("SALE", "PURCHASE"):
                 qty = float(request.form.get("qty") or 0)
                 rate = float(request.form.get("rate") or 0)
+                gst_amount = float(request.form.get("gst_amount") or 0)
+                # broker: pick from the broker list to add or change it; blank = a direct deal with the party
+                bid = request.form.get("broker_party_id") or None
+                bid = int(bid) if bid else None
+                bname = ""
+                if bid:
+                    cur.execute("SELECT name FROM parties WHERE id = ? AND party_type = 'Broker'", (bid,))
+                    brow = cur.fetchone()
+                    if not brow:
+                        raise ValueError("Pick the broker from the broker list.")
+                    bname = brow[0]
                 fields = {"date": request.form.get("date"), "do_no": request.form.get("do_no", "").strip(),
-                          "party_id": int(request.form.get("party_id")), "broker": request.form.get("broker", "").strip(),
+                          "party_id": int(request.form.get("party_id")), "broker": bname, "broker_party_id": bid,
+                          "gst_amount": gst_amount,
                           "quality_id": int(request.form.get("quality_id")), "qty": qty, "rate": rate,
-                          "amount": qty * rate, "cash_or_cheque": request.form.get("mode", "Cash"),
+                          "amount": qty * rate + gst_amount, "cash_or_cheque": request.form.get("mode", "Cash"),
                           "cheque_no": request.form.get("cheque_no", "").strip(),
                           "description": request.form.get("description", "").strip(),
                           "credit_days": int(request.form.get("credit_days") or 0)}
@@ -2862,10 +2956,14 @@ def edit_transaction(transaction_id):
                           "description": request.form.get("description", "").strip()}
         except (ValueError, TypeError) as exc:
             conn.close()
-            flash(str(exc) if "zero" in str(exc) else "Please fill every required field with valid values.", "error")
+            flash(str(exc) if ("zero" in str(exc) or "broker" in str(exc)) else "Please fill every required field with valid values.", "error")
             return redirect(request.url)
         conn.close()
-        old, new = db.update_transaction_logged(transaction_id, user, fields)
+        try:
+            old, new = db.update_transaction_logged(transaction_id, user, fields)
+        except ValueError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("edit_transaction", transaction_id=transaction_id, return_to=request.form.get("return_to") or ""))
         if old and new and old["voucher_type"] != new["voucher_type"]:
             flash(f"Entry updated - it is now a {new['voucher_type'].title()}: "
                   f"{db.format_voucher_no(old['voucher_type'], old['voucher_no'])} became "
@@ -2878,23 +2976,30 @@ def edit_transaction(transaction_id):
     if v_type in ("SALE", "PURCHASE", "RECEIPT", "PAYMENT"):
         cur.execute("SELECT id, name, party_type FROM parties WHERE is_gl = 0 ORDER BY name")
         parties_list = [{"id": r[0], "name": r[1], "type": r[2]} for r in cur.fetchall()]
+    brokers = []
     if v_type in ("SALE", "PURCHASE"):
         cur.execute("SELECT id, name FROM quality ORDER BY name")
         items = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
+        cur.execute("SELECT id, name FROM parties WHERE party_type = 'Broker' ORDER BY name")
+        brokers = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
     conn.close()
 
     if v_type == "PAYMENT":
         txn["amount"] = -(txn["amount"] or 0)     # shown signed: payments are negative
     txn.pop("signature_data", None)
     return render_template("app/edit_transaction.html", txn=txn, v_type=v_type,
-                            parties=parties_list, items=items,
+                            parties=parties_list, items=items, brokers=brokers,
                             return_to=request.args.get("return_to", ""))
 
 
 @app.route("/transaction/<int:transaction_id>/delete", methods=["POST"])
 @delete_permission_required
 def delete_transaction(transaction_id):
-    snap = db.delete_transaction_logged(transaction_id, g.user["username"])
+    try:
+        snap = db.delete_transaction_logged(transaction_id, g.user["username"])
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(request.referrer or url_for("dashboard"))
     if snap:
         flash(f"{db.format_voucher_no(snap['voucher_type'], snap['voucher_no'])} deleted. "
               "A copy is kept in the Edit & Delete History.", "success")
@@ -3163,11 +3268,60 @@ def edit_contra(voucher_no):
 @app.route("/contra/<int:voucher_no>/delete", methods=["POST"])
 @delete_permission_required
 def delete_contra(voucher_no):
-    if db.delete_contra_entry(voucher_no):
+    try:
+        deleted = db.delete_contra_entry(voucher_no)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("recovery"))
+    if deleted:
         flash("Contra entry deleted.", "success")
     else:
         flash("Contra entry not found.", "error")
     return redirect(url_for("recovery"))
+
+
+# --- Period End Closing (company admin) ---
+@app.route("/period-closing")
+@company_admin_required
+def period_closing():
+    """Close a month or a year: the net profit or loss moves into the Founder &
+    Capital party's capital and the period is locked."""
+    today = date.today()
+    d_from = request.args.get("from") or today.replace(day=1).isoformat()
+    d_to = request.args.get("to") or today.isoformat()
+    split = {k[6:]: v for k, v in request.args.items() if k.startswith("split_")}
+    preview, error = None, ""
+    try:
+        preview = db.preview_period_closing(d_from, d_to, split or None)
+        preview.pop("profit", None)
+    except ValueError as exc:
+        error = str(exc)
+    return render_template("app/period_closing.html", preview=preview, error=error, d_from=d_from, d_to=d_to,
+                            closed=db.get_closed_periods(), founders=db.get_founders(), split=split)
+
+
+@app.route("/period-closing/close", methods=["POST"])
+@company_admin_required
+def period_closing_close():
+    split = {k[6:]: v for k, v in request.form.items() if k.startswith("split_")}
+    try:
+        db.close_period(request.form.get("from"), request.form.get("to"), split, g.user["username"])
+        flash(f"Period {request.form.get('from')} to {request.form.get('to')} closed and locked. "
+              "The profit or loss was moved into Capital.", "success")
+    except ValueError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("period_closing", **{"from": request.form.get("from"), "to": request.form.get("to")}))
+
+
+@app.route("/period-closing/<int:closing_id>/reopen", methods=["POST"])
+@company_admin_required
+def period_closing_reopen(closing_id):
+    try:
+        db.reopen_period(closing_id, g.user["username"])
+        flash("Period reopened - its capital entries were removed and it can be edited again.", "success")
+    except ValueError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("period_closing"))
 
 
 @app.route("/reports/trial-balance")
@@ -3250,83 +3404,15 @@ def report_ledger():
     total_debit = total_credit = 0.0
 
     if party_id:
-        cur.execute("SELECT name, city, phone, ntn, stn, opening_balance, party_type, name_ur FROM parties WHERE id = ?",
-                    (party_id,))
-        prow = cur.fetchone()
-        if prow:
-            party = {"name": prow[0], "city": prow[1], "phone": prow[2], "ntn": prow[3],
-                     "stn": prow[4], "opening_balance": prow[5] or 0.0, "type": prow[6],
-                     "name_ur": prow[7] or urdu.to_urdu(prow[0])}
-
-            # detailed imported opening entries (if any) replace the
-            # single lump-sum opening_balance line, same logic as the
-            # Receivable/Payable Ledger - each shows as its own row
-            # with its real date, reference, and item, sorted in with
-            # the real transactions rather than one opaque total
-            cur.execute(
-                "SELECT date, entry_type, reference, item_name, qty, amount FROM opening_entries "
-                "WHERE party_id = ? ORDER BY date, id", (party_id,)
-            )
-            opening_rows = cur.fetchall()
-
-            cur.execute(
-                """SELECT t.date, t.voucher_type, t.voucher_no, t.do_no, q.name, t.qty, t.amount, t.description
-                   FROM transactions t LEFT JOIN quality q ON q.id = t.quality_id
-                   WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE' ORDER BY t.date, t.id""",
-                (party_id,),
-            )
-            txn_rows = cur.fetchall()
-
-            balance = 0.0 if opening_rows else party["opening_balance"]
-
-            combined = []
-            for oe_date, entry_type, reference, item_name, qty, amount in opening_rows:
-                combined.append({"date": oe_date, "sort_key": (oe_date, -1), "kind": "opening",
-                                  "entry_type": entry_type, "reference": reference,
-                                  "item_name": item_name, "qty": qty, "amount": amount or 0.0})
-            for i, (t_date, v_type, voucher_no, do_no, item_name, qty, amount, desc) in enumerate(txn_rows):
-                combined.append({"date": t_date, "sort_key": (t_date, i), "kind": "txn",
-                                  "voucher_type": v_type, "voucher_no": voucher_no, "do_no": do_no,
-                                  "item_name": item_name, "qty": qty, "amount": amount, "description": desc})
-            combined.sort(key=lambda r: r["sort_key"])
-
-            for entry in combined:
-                if entry["kind"] == "opening":
-                    amount = entry["amount"]
-                    ref = entry["reference"] or "Opening"
-                    v_type_display = "Opening (Receivable)" if entry["entry_type"] == "receivable" else "Opening (Payable)"
-                    if entry["entry_type"] == "receivable":
-                        debit, credit = amount, 0
-                        balance += amount
-                        total_debit += amount
-                    else:
-                        debit, credit = 0, amount
-                        balance -= amount
-                        total_credit += amount
-                    rows.append({"date": entry["date"], "ref": ref, "type": v_type_display, "do_no": ref,
-                                 "item": entry["item_name"], "qty": entry["qty"], "debit": debit, "credit": credit,
-                                 "balance": balance, "description": ""})
-                else:
-                    amount = entry["amount"] or 0
-                    ref = db.format_voucher_no(entry["voucher_type"], entry["voucher_no"])
-                    # same debit/credit sides as get_trial_balance()'s
-                    # per-party formula - SALE/PAYMENT alone only covers
-                    # ordinary customers/suppliers; a GL account (Home/
-                    # Office Expense, Capital Account) also sees EXPENSE/
-                    # CAPITAL_IN/CAPITAL_OUT/CONTRA_DR/CONTRA_CR postings,
-                    # which need their own correct side too
-                    if entry["voucher_type"] in ("SALE", "PAYMENT", "CONTRA_DR", "EXPENSE", "CAPITAL_OUT"):
-                        debit, credit = amount, 0
-                        balance += amount
-                        total_debit += amount
-                    else:
-                        debit, credit = 0, amount
-                        balance -= amount
-                        total_credit += amount
-                    rows.append({"date": entry["date"], "ref": ref, "type": entry["voucher_type"], "do_no": entry["do_no"],
-                                 "item": entry["item_name"], "qty": entry["qty"], "debit": debit, "credit": credit,
-                                 "balance": balance, "description": entry["description"]})
-            closing_balance = balance
+        # the one shared ledger calculation (db.get_party_ledger) - the same one
+        # the PDF/Excel and the Payable/Receivable ledgers are built on
+        led = db.get_party_ledger(party_id)
+        if led:
+            party = dict(led["party"])
+            party["name_ur"] = party.get("name_ur") or urdu.to_urdu(party["name"])
+            rows = led["rows"]
+            closing_balance = led["closing_balance"]
+            total_debit, total_credit = led["total_debit"], led["total_credit"]
     conn.close()
 
     return render_template("app/ledger.html", parties=parties_list, party=party, party_id=party_id,
@@ -3340,6 +3426,9 @@ def report_pdf(report_name):
     if pdf_export is None:
         flash("PDF generation isn't available.", "error")
         return redirect(url_for("dashboard"))
+    import report_sort
+    _sort_ctx = report_sort.use(request.args.get("sort"))
+    _sort_ctx.__enter__()
     try:
         if report_name == "receivable":
             path = pdf_export.generate_receivable_ledger_pdf(request.args.get("as_of"), city=request.args.get("city"), sort=request.args.get("sort"), by_city=request.args.get("by_city") == "1")
@@ -3384,6 +3473,8 @@ def report_pdf(report_name):
     except Exception as exc:
         flash(f"Couldn't generate PDF: {exc}", "error")
         return redirect(url_for("dashboard"))
+    finally:
+        _sort_ctx.__exit__(None, None, None)
 
 
 @app.route("/reports/excel/<report_name>")
@@ -3392,6 +3483,9 @@ def report_excel(report_name):
     if excel_export is None:
         flash("Excel export isn't available.", "error")
         return redirect(url_for("dashboard"))
+    import report_sort
+    _sort_ctx = report_sort.use(request.args.get("sort"))
+    _sort_ctx.__enter__()
     try:
         if report_name == "receivable":
             path = excel_export.generate_receivable_excel(request.args.get("as_of"), city=request.args.get("city"), sort=request.args.get("sort"), by_city=request.args.get("by_city") == "1")
@@ -3429,6 +3523,8 @@ def report_excel(report_name):
     except Exception as exc:
         flash(f"Couldn't generate Excel file: {exc}", "error")
         return redirect(url_for("dashboard"))
+    finally:
+        _sort_ctx.__exit__(None, None, None)
 
 
 # --- Settings ---

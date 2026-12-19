@@ -36,6 +36,7 @@
       : [{ name: "(none)", amount: 0 }];
     const equityRows = [
       { name: "Capital Account", amount: bs.capital },
+      ...(bs.founders || []).map((f) => ({ name: "Capital — " + f.name, amount: f.amount })),
       { name: "Opening Balance Equity", amount: bs.opening_balance_equity },
       { name: "Retained Earnings", amount: bs.retained_earnings },
     ];

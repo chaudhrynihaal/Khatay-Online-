@@ -329,29 +329,13 @@ def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_pat
     restricted to a date range. Opening balance is carried in as the
     starting row.
     """
-    conn = _get_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT name, city, phone, ntn, stn, address, opening_balance, party_type FROM parties WHERE id = ?", (party_id,))
-    party = cur.fetchone()
-    if not party:
-        conn.close()
+    # one shared ledger calculation (db.get_party_ledger_range) - the same figures the screen shows
+    led = _db_module.get_party_ledger_range(party_id, date_from, date_to)
+    if not led:
         raise ValueError(f"Party id {party_id} not found")
-    name, city, phone, ntn, stn, address, opening_balance, party_type = party
-
-    query = """
-        SELECT t.date, t.voucher_type, t.voucher_no, t.do_no, q.name, t.qty, t.amount, t.description
-        FROM transactions t
-        LEFT JOIN quality q ON q.id = t.quality_id
-        WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE'
-    """
-    params = [party_id]
-    if date_from and date_to:
-        query += " AND t.date BETWEEN ? AND ?"
-        params += [date_from, date_to]
-    query += " ORDER BY t.date, t.id"
-    cur.execute(query, params)
-    rows = cur.fetchall()
-    conn.close()
+    pr = led["party"]
+    name, city, phone, ntn, stn, address = pr["name"], pr["city"], pr["phone"], pr["ntn"], pr["stn"], pr["address"]
+    rows = led["rows"]
 
     subtitle = f"{city or ''}"
     if date_from and date_to:
@@ -374,31 +358,20 @@ def generate_party_ledger_pdf(party_id, date_from=None, date_to=None, output_pat
 
     table_data = [["Date", "Reference", "Type", "D.O. #", "Item", "Qty", "Debit", "Credit", "Balance"]]
     ref_style = ParagraphStyle("LedgerRef", parent=styles["Normal"], fontSize=8, leading=9.5)
-    balance = opening_balance or 0.0
+    balance = led["opening"] or 0.0
     table_data.append(["Opening Balance", "", "", "", "", "", "", "", fmt_amount(balance)])
 
-    total_debit = 0.0
-    total_credit = 0.0
+    total_debit = led["total_debit"]
+    total_credit = led["total_credit"]
 
     for r in rows:
-        t_date, v_type, voucher_no, do_no, item_name, qty, amount, desc = r
-        amount = amount or 0
-        ref = _format_voucher_no(v_type, voucher_no)
-        # same sides as app.py's report_ledger() / db.get_trial_balance() -
-        # covers GL accounts (Expense/Capital) too, not just ordinary
-        # customers/suppliers
-        if v_type in ("SALE", "PAYMENT", "CONTRA_DR", "EXPENSE", "CAPITAL_OUT"):
-            debit, credit = amount, 0
-            balance += amount
-            total_debit += amount
-        else:  # PURCHASE, RECEIPT, CONTRA_CR, CAPITAL_IN
-            debit, credit = 0, amount
-            balance -= amount
-            total_credit += amount
+        balance = r["balance"]
+        debit, credit = r["debit"], r["credit"]
+        v_type = r["type"]
         table_data.append([
-            fmt_date(t_date), Paragraph(ref, ref_style), LEDGER_TYPE_LABELS.get(v_type, v_type),
-            Paragraph(do_no or "-", ref_style), Paragraph(item_name or "-", ref_style),
-            f"{qty:g}" if qty else "-",
+            fmt_date(r["date"]), Paragraph(str(r["ref"]), ref_style), LEDGER_TYPE_LABELS.get(v_type, v_type),
+            Paragraph(r["do_no"] or "-", ref_style), Paragraph(r["item"] or "-", ref_style),
+            f"{r['qty']:g}" if r["qty"] else "-",
             fmt_amount(debit) if debit else "", fmt_amount(credit) if credit else "",
             fmt_amount(balance),
         ])
@@ -452,17 +425,7 @@ def generate_receivable_payable_pdf(as_of_date=None, output_path=None):
     total_receivable, total_payable = 0.0, 0.0
 
     for party_id, name, opening_balance, party_type in parties:
-        cur.execute(
-            """
-            SELECT voucher_type, SUM(amount) FROM transactions
-            WHERE party_id = ? AND date <= ?
-            GROUP BY voucher_type
-            """,
-            (party_id, as_of_date),
-        )
-        sums = {row[0]: (row[1] or 0) for row in cur.fetchall()}
-        balance = (opening_balance or 0) + sums.get("SALE", 0) + sums.get("PAYMENT", 0) \
-            - sums.get("PURCHASE", 0) - sums.get("RECEIPT", 0)
+        balance = _db_module.get_party_net_balance(party_id, as_of_date)     # the one shared net balance
         if abs(balance) < 0.005:
             continue
         if balance > 0:
@@ -514,6 +477,8 @@ def generate_receivable_payable_pdf(as_of_date=None, output_path=None):
 # =======================================================================
 def generate_trial_balance_pdf(output_path=None):
     rows, total_debit, total_credit = _db_module.get_trial_balance()
+    import report_sort
+    rows = report_sort.apply(rows, lambda r: r["name"], lambda r: r["balance"])      # same order as the screen
 
     table_data = [["Account", "Debit", "Credit", "Balance"]]
     for r in rows:
@@ -556,24 +521,20 @@ def generate_balance_sheet_pdf(as_of_date=None, output_path=None):
         section_rows.append(len(table_data))
         table_data.append([label, fmt_amount(amount)])
 
+    secs = _db_module.balance_sheet_sections(bs)          # rows ordered as chosen on screen
     section("ASSETS")
-    line("Cash", bs["cash_balance"])
-    for r in bs["receivables"]:
-        line(f"Receivable — {r['name']}", r["amount"])
-    line("Stock / Inventory", bs["stock_value"])
+    for _l, _a in secs["assets"]:
+        line(_l, _a)
     total("TOTAL ASSETS", bs["total_assets"])
 
     section("LIABILITIES")
-    if not bs["payables"]:
-        line("(none)", 0)
-    for p in bs["payables"]:
-        line(f"Payable — {p['name']}", p["amount"])
+    for _l, _a in secs["liabilities"]:
+        line(_l, _a)
     total("TOTAL LIABILITIES", bs["total_liabilities"])
 
     section("EQUITY")
-    line("Capital Account", bs["capital"])
-    line("Opening Balance Equity", bs["opening_balance_equity"])
-    line("Retained Earnings", bs["retained_earnings"])
+    for _l, _a in secs["equity"]:
+        line(_l, _a)
     total("TOTAL EQUITY", bs["total_equity"])
 
     total("TOTAL LIABILITIES + EQUITY", bs["total_liabilities_and_equity"])
@@ -612,6 +573,13 @@ def generate_stock_report_pdf(with_value=True, output_path=None):
     cur = conn.cursor()
     cur.execute("SELECT id, name, city_area, opening_balance FROM quality ORDER BY name")
     items = cur.fetchall()
+    import report_sort
+    if report_sort.current():
+        _vals = {}
+        for _it in items:
+            _st = _db_module.get_stock_qty(_it[0])
+            _vals[_it[0]] = _st * (_db_module.get_weighted_avg_purchase_rate(_it[0]) if with_value else 1)
+        items = report_sort.apply(items, lambda it: it[1], lambda it: _vals[it[0]])
 
     if with_value:
         table_data = [["Item / Quality", "Area", "Closing Qty", "Purch. Rate (avg)", "Stock Value"]]
@@ -672,6 +640,8 @@ def generate_stock_ledger_pdf(date_from, date_to, output_path=None):
     only, no values (see db.get_stock_ledger_by_count)."""
     rows = _db_module.get_stock_ledger_by_count(date_from, date_to)
     rows = [r for r in rows if any(abs(r[k]) > 1e-9 for k in ("opening", "qty_in", "qty_out", "closing"))]
+    import report_sort
+    rows = report_sort.apply(rows, lambda r: r["name"], lambda r: r["closing"])
 
     table_data = [["Item / Quality", "Area", "Opening Qty", "In (Purchased)", "Out (Sold)", "Closing Qty"]]
     totals = {"opening": 0.0, "qty_in": 0.0, "qty_out": 0.0, "closing": 0.0}
@@ -704,6 +674,9 @@ def generate_stock_ledger_pdf(date_from, date_to, output_path=None):
 def generate_brokerage_bill_pdf(broker_party_id=None, output_path=None):
     rows = _db_module.get_brokerage_report(broker_party_id=broker_party_id)
     summary = _db_module.get_brokerage_summary(broker_party_id=broker_party_id)
+    import report_sort
+    summary = report_sort.apply(summary, lambda s: s["broker_name"], lambda s: s["owed"])
+    rows = report_sort.apply(rows, lambda r: r["party_name"], lambda r: r["brokerage"])
 
     by_broker = {}
     order = []
@@ -1025,10 +998,11 @@ def generate_profit_report_pdf(date_from, date_to, output_path=None):
         ["Closing Stock Value (at purchase rate)", fmt_amount(profit["closing_stock_value"])],
         ["Cost of Goods Sold", fmt_amount(profit["cogs"])],
         ["Gross Profit (Sales − COGS)", fmt_amount(profit["gross_profit"])],
-        ["Home Expense", fmt_amount(profit["home_expense"])],
-        ["Office Expense", fmt_amount(profit["office_expense"])],
     ]
-    for e in profit.get("other_expenses", []):
+    import report_sort
+    _exp = [{"name": "Home Expense", "amount": profit["home_expense"]}, {"name": "Office Expense", "amount": profit["office_expense"]}] \
+        + list(profit.get("other_expenses", []))
+    for e in report_sort.apply(_exp, lambda e: e["name"], lambda e: e["amount"]):      # expense lines in the on-screen order
         profit_data.append([e["name"], fmt_amount(e["amount"])])
     profit_data.append(["Net Profit", fmt_amount(profit["net_profit"])])
     tbl = Table(profit_data, colWidths=[100 * mm, 60 * mm])

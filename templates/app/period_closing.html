@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  {% include "app/_v2_head.html" %}
+  <title>Period End Closing · {{ company_name }}</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    window.__PAGE__ = {
+      {% include "app/_v2_page_data.html" %}
+      preview: {{ preview|tojson }},
+      error: {{ error|tojson }},
+      from: {{ d_from|tojson }},
+      to: {{ d_to|tojson }},
+      closed: {{ closed|tojson }},
+      founders: {{ founders|tojson }},
+      split: {{ split|tojson }},
+      pageUrl: {{ url_for('period_closing')|tojson }},
+      closeUrl: {{ url_for('period_closing_close')|tojson }},
+      reopenUrlBase: {{ url_for('period_closing_reopen', closing_id=0)|tojson }}
+    };
+  </script>
+  <script src="{{ url_for('static', filename='js/pages/ds-shell.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/pages/yarn-period-closing.js') }}"></script>
+</body>
+</html>

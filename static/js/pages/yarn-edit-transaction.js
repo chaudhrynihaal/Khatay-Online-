@@ -30,7 +30,7 @@
         { style: { display: "grid", gridTemplateColumns: "repeat(4, minmax(140px, 1fr))", gap: "16px" } },
         h(Input, { label: "Date", type: "date", name: "date", defaultValue: txn.date, required: true }),
         h(Input, { label: "D.O. No.", name: "do_no", defaultValue: txn.do_no || "" }),
-        h(Input, { label: "Broker", name: "broker", defaultValue: txn.broker || "" }),
+        h(ComboboxField, { name: "broker_party_id", label: "Broker (pick from list - blank = direct deal)", options: P.brokers.map((b) => ({ value: String(b.id), label: b.name })), defaultValue: txn.broker_party_id || undefined, placeholder: "None" }),
         h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: txn.credit_days || 0 })
       ),
       h(
@@ -44,10 +44,15 @@
         { style: { display: "grid", gridTemplateColumns: "repeat(4, minmax(140px, 1fr))", gap: "16px", marginTop: "16px" } },
         h(Input, { label: "Qty", type: "number", step: "0.01", name: "qty", defaultValue: txn.qty, required: true }),
         h(Input, { label: "Rate", type: "number", step: "0.01", name: "rate", defaultValue: txn.rate, required: true }),
-        h(Select, { label: "Mode", name: "mode", options: ["Cash", "Cheque"], defaultValue: txn.cash_or_cheque || "Cash" }),
-        h(Input, { label: "Cheque No.", name: "cheque_no", defaultValue: txn.cheque_no || "" })
+        h(Input, { label: "GST amount (empty = no GST)", type: "number", step: "0.01", name: "gst_amount", defaultValue: txn.gst_amount || "", hint: "Added to the total of this entry." }),
+        h(Select, { label: "Mode", name: "mode", options: ["Cash", "Cheque"], defaultValue: txn.cash_or_cheque || "Cash" })
       ),
-      h(Input, { label: "Description", name: "description", defaultValue: txn.description || "", containerStyle: { marginTop: "16px" } })
+      h(
+        "div",
+        { style: { display: "grid", gridTemplateColumns: "repeat(2, minmax(180px, 1fr))", gap: "16px", marginTop: "16px" } },
+        h(Input, { label: "Cheque No.", name: "cheque_no", defaultValue: txn.cheque_no || "" }),
+        h(Input, { label: "Description", name: "description", defaultValue: txn.description || "" })
+      )
     );
   }
 

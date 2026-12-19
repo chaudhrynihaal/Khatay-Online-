@@ -128,6 +128,11 @@
           h(Input, { label: "Amount", name: "amount", type: "number", step: "0.01", required: true }),
           h(Input, { label: "Description", name: "description" })
         ),
+        (P.founders || []).length
+          ? h("div", { style: { marginTop: 16, maxWidth: 360 } },
+              h(Select, { label: "Founder (whose capital this is)", name: "founder_id", options: P.founders.map((f) => ({ value: String(f.id), label: f.name + " - capital " + money(f.capital) })), defaultValue: String(P.founders[0].id) }),
+              h("div", { style: { fontSize: 13, color: "var(--text-muted)", marginTop: 6 } }, "New capital adds to the cash/bank balance and to this founder's capital by the same amount."))
+          : null,
         h("div", { style: { marginTop: "20px" } }, h(Button, { type: "submit", icon: "check" }, "Save Entry"))
       )
     );

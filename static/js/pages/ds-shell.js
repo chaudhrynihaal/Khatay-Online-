@@ -87,6 +87,7 @@
     if (P.isAdmin) {
       items.push({ id: "team", label: "Team", icon: "user-cog", href: P.nav.team });
       items.push({ id: "entry-history", label: "Edit & Delete History", icon: "history", href: P.nav.entryHistory });
+      items.push({ id: "period-closing", label: "Period End Closing", icon: "lock", href: P.nav.periodClosing });
     }
     items.push(
       { id: "settings", label: "Settings", icon: "settings-2", href: P.nav.settings },
@@ -344,7 +345,7 @@
     ReactDOM.createRoot(document.getElementById("root")).render(tree);
   }
 
-  const PARTY_TYPES = ["Customer", "Supplier", "Broker", "Expense", "Bank"];
+  const PARTY_TYPES = ["Customer", "Supplier", "Broker", "Expense", "Bank", "Founder & Capital"];
 
   /* Shared Name/Type/City/Phone/NTN/STN/Credit Limit/Opening Balance/
      Address/Brokerage fields, used by both the Add Party dialog (Parties
@@ -811,6 +812,8 @@
       Object.entries(params || {}).forEach(([k, v]) => {
         if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);
       });
+      // the sort chosen on screen (Alphabetical/Numerical, Ascending/Descending) goes with the print
+      if (!(params && params.sort !== undefined) && window.__reportSort) url.searchParams.set("sort", window.__reportSort);
       return url.pathname + url.search;
     }
     return h(
@@ -884,7 +887,9 @@
         h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)" } }, "Order"),
         h("select", { "aria-label": "Order", value: order, onChange: (e) => setOrder(e.target.value), style: { height: 40, padding: "0 10px", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", background: "var(--surface-card)", fontSize: 16 } },
           h("option", { value: "asc" }, "Ascending"), h("option", { value: "desc" }, "Descending"))));
-    return { by, order, bar };
+    // published for the Print / PDF / Excel buttons, which read it when clicked
+    window.__reportSort = by === "default" ? "" : by + "_" + order;
+    return { by, order, bar, code: window.__reportSort };
   }
 
   /* Sorts `rows` (not mutating them) by name or amount. nameOf/numOf pick the

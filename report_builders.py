@@ -92,8 +92,10 @@ def get_daily_cash_book(report_date=None, print_date=None):
     t_exp = -total(exp, "debit")
     t_other = total(other_in, "credit") - total(other_out, "debit")
 
+    import report_sort
     sections = []
     def add(code, title, entries, tot, kind="cash"):
+        entries = report_sort.apply(entries, lambda e: e["name"], lambda e: e["credit"] if e["credit"] is not None else e["debit"])
         if entries:                                  # empty sections are hidden
             sections.append({"code": code, "title": title, "entries": entries, "total": tot, "kind": kind})
     add("01", "RECOVERY", rec, t_rec)
@@ -154,17 +156,23 @@ def get_outstanding_do(as_of=None, hide_zero=True, sort="alpha_asc", city="", by
             parties[pid] = {"party_id": pid, "name": r["party_name"],
                             "name_ur": i.get("name_ur") or urdu.to_urdu(r["party_name"]),
                             "phone": i.get("phone") or None, "lines": []}
+        vt = r.get("voucher_type")
         is_opening = r["voucher_no"] is None
-        do = (r["do_no"] or str(r["voucher_no"])).strip()
-        ref = r["voucher_display"] if is_opening else (do if do.upper().startswith("DO") else "DO " + do)
+        is_sale = vt == "SALE"
+        code = {"SALE": "SAL", "PAYMENT": "PYM", "CONTRA_DR": "CTR"}.get(vt, "OPN" if is_opening else "SAL")
+        do = (r["do_no"] or str(r["voucher_no"] if r["voucher_no"] is not None else "")).strip()
+        ref = r["voucher_display"] if (is_opening or not is_sale) else (do if do.upper().startswith("DO") else "DO " + do)
         base = booking_rate.get(r.get("txn_id")) or std_rate.get(r.get("quality_id")) or None
         rate_diff = round(r["rate"] - base, 2) if (r["rate"] and base) else None
         parties[pid]["lines"].append({
             "ref": ref, "amount": r["outstanding"], "full_amount": r["full_amount"],
             "qty": r["qty"] or None, "rate": r["rate"] or None, "rate_diff": rate_diff,
             "quality": r["item_name"] if r["item_name"] and r["item_name"] != "-" else "",
-            "days": _days_between(r["date"], as_of), "code": "SAL", "date": r["date"],
+            "days": _days_between(r["date"], as_of), "code": code, "date": r["date"],
             "is_overdue": r["is_overdue"], "voucher_no": r["voucher_no"], "txn_id": r.get("txn_id"),
+            # credit days complete = the due date (entry date + credit days) has been reached or passed
+            "due_date": r["due_date"], "status": r["status"], "is_due": bool(r["is_overdue"] or r["status"] == "Due today"),
+            "credit_days": r["credit_days"],
         })
     out = []
     for pid in order:
@@ -174,9 +182,9 @@ def get_outstanding_do(as_of=None, hide_zero=True, sort="alpha_asc", city="", by
             continue
         last = max(p["lines"], key=lambda l: (l["date"] or "", l["voucher_no"] or 0))
         p["dues_last_item"] = last["amount"]
-        # ASSUMPTION (rule still open with the client): every D.O amount prints in
-        # red, so "Dues From All Red" = the sum of all the party's red (SAL) lines.
-        p["dues_all_red"] = sum(l["amount"] for l in p["lines"] if l["code"] == "SAL")
+        # "Red" = credit days complete (due date reached or passed), so "Dues From All Red"
+        # is the sum of the party's red lines.
+        p["dues_all_red"] = sum(l["amount"] for l in p["lines"] if l.get("is_due"))
         p["total"] = -total                      # receivables print as negatives
         p["ledger_subtotal"] = total
         out.append(p)

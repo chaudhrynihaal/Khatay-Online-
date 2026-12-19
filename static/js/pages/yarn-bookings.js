@@ -12,6 +12,7 @@
 
   const partyOptions = P.parties.map((p) => ({ value: String(p.id), label: p.name, meta: p.type }));
   const itemOptions = P.items.map((i) => ({ value: String(i.id), label: i.name }));
+  const brokerOptions = (P.brokers || []).map((b) => ({ value: String(b.id), label: b.name }));
 
   function urlFor(base, id) {
     return base.replace("/0/", "/" + id + "/").replace("/0", "/" + id);
@@ -75,6 +76,13 @@
           h(Input, { label: "Rate", name: "rate", type: "number", step: "0.01", required: true }),
           h(Input, { label: "Delivery Terms", name: "delivery_terms", placeholder: "e.g. within 30 days, ex-warehouse" })
         ),
+        h(
+          "div",
+          { style: { display: "grid", gridTemplateColumns: "repeat(3, minmax(160px, 1fr))", gap: "16px", marginTop: "16px" } },
+          h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: 0, hint: "Carried to the Purchase / Sale made against this booking." }),
+          h(Input, { label: "GST amount (empty = cash contract, no GST)", name: "gst_amount", type: "number", step: "0.01" }),
+          h(ComboboxField, { name: "broker_party_id", label: "Broker (optional - blank = direct deal)", options: brokerOptions, placeholder: "None" })
+        ),
         h("div", { style: { marginTop: "20px" } }, h(Button, { type: "submit", icon: "check" }, "Create Booking"))
       )
     );
@@ -95,7 +103,7 @@
           h(Input, { label: "Deliver Qty (max " + booking.remaining_qty + ")", name: "deliver_qty", type: "number", step: "0.01", max: booking.remaining_qty, defaultValue: booking.remaining_qty, required: true }),
           h(Input, { label: "Delivery Date", name: "delivery_date", type: "date", defaultValue: P.today }),
           h(Input, { label: "D.O. No.", name: "do_no" }),
-          h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: 0 }),
+          h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: booking.credit_days || 0, hint: "From the booking - change only if the agreed terms are different." }),
           h(DeliverModeFields)
         ),
         h(
@@ -145,7 +153,11 @@
           h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" } },
             h(Input, { label: "Qty" + (locked ? " (min " + booking.delivered_qty + ")" : ""), name: "qty", type: "number", step: "0.01", min: locked ? booking.delivered_qty : "0.01", defaultValue: booking.qty, required: true }),
             h(Input, { label: "Rate", name: "rate", type: "number", step: "0.01", defaultValue: booking.rate, required: true })),
-          h(Input, { label: "Delivery terms", name: "delivery_terms", defaultValue: booking.delivery_terms || "" })
+          h(Input, { label: "Delivery terms", name: "delivery_terms", defaultValue: booking.delivery_terms || "" }),
+          h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" } },
+            h(Input, { label: "Credit Days", name: "credit_days", type: "number", defaultValue: booking.credit_days || 0 }),
+            h(Input, { label: "GST amount (empty = no GST)", name: "gst_amount", type: "number", step: "0.01", defaultValue: booking.gst_amount || "" })),
+          h(ComboboxField, { name: "broker_party_id", label: "Broker (optional - blank = direct deal)", options: brokerOptions, defaultValue: booking.broker_party_id || undefined, placeholder: "None" })
         ),
         h("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "20px" } },
           h(Button, { type: "button", variant: "secondary", onClick: onClose }, "Cancel"),
@@ -183,6 +195,9 @@
       { key: "rate", label: "Rate", numeric: true, align: "right", render: (r) => money(r.rate) },
       { key: "delivered_qty", label: "Delivered", numeric: true, align: "right" },
       { key: "remaining_qty", label: "Remaining", numeric: true, align: "right" },
+      { key: "credit_days", label: "Credit days", numeric: true, align: "right" },
+      { key: "gst_amount", label: "GST", numeric: true, align: "right", render: (r) => (r.gst_amount ? money(r.gst_amount) : "—") },
+      { key: "broker_name", label: "Broker", render: (r) => r.broker_name || "Direct" },
       { key: "delivery_terms", label: "Terms", render: (r) => r.delivery_terms || "—" },
       { key: "status", label: "Status", render: (r) => h(Badge, { tone: STATUS_TONE[r.status] }, r.status) },
       {
@@ -195,6 +210,7 @@
             : h(
                 "div",
                 { style: { display: "flex", justifyContent: "flex-end", gap: "6px" } },
+                h(Button, { size: "sm", variant: "secondary", icon: "printer", onClick: () => window.open(urlFor(P.printBookingUrlBase, r.id), "_blank") }, r.voucher_type === "SALE" ? "Sale Order" : "PO"),
                 P.canEdit ? h(Button, { size: "sm", variant: "secondary", icon: "pencil", onClick: () => setEditing(r) }, "Edit") : null,
                 r.status === "Open" ? h(Button, { size: "sm", onClick: () => setDelivering(r) }, "Deliver") : null,
                 r.delivered_qty === 0
@@ -217,6 +233,14 @@
   }
 
   function SavedBanner() {
+    if (P.savedBooking) {
+      const b = P.savedBooking;
+      return h(Banner, {
+        tone: "ok",
+        title: "Booking " + b.booking_display + " created.",
+        action: h(Button, { size: "sm", onClick: () => window.open(urlFor(P.printBookingUrlBase, b.id), "_blank") }, "Print " + (b.voucher_type === "SALE" ? "Sale Order" : "Purchase Order")),
+      });
+    }
     if (!P.savedVoucher) return null;
     return h(Banner, {
       tone: "ok",
@@ -246,6 +270,7 @@
       React.Fragment,
       null,
       h(SavedBanner),
+      h("div", null, h(Button, { variant: "secondary", icon: "layout-list", onClick: () => (window.location.href = P.overviewUrl) }, "Pending bookings overview")),
       h(NewBookingForm),
       h(Tabs, {
         value: P.statusFilter,

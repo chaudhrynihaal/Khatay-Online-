@@ -8,6 +8,8 @@
   <div id="root"></div>
   <script>
     window.__PAGE__ = {
+      ledgerPrintUrl: {{ url_for('print_booking_ledger', booking_id=booking.id)|tojson }},
+      confirmPrintUrl: {{ url_for('print_booking', booking_id=booking.id)|tojson }},
       bookingsUrl: {{ url_for('bookings')|tojson }},
       {% include "app/_v2_page_data.html" %}
       booking: {{ booking|tojson }},

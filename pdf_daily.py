@@ -212,8 +212,8 @@ def generate_outstanding_do_pdf(data, output_path=None):
             c.setStrokeColor(RED_RULE); c.setLineWidth(1)
             c.line(M, H - 26 * mm, W - M, H - 26 * mm)
             c.setFont(SERIF, 6.3); c.setFillColor(TEAL)
-            c.drawString(M, H - 29.5 * mm, "D.O / Amount / Qty / Rate diff / Quality / Days / Code / Date")
-            c.drawString(M + colw + gutter, H - 29.5 * mm, "D.O / Amount / Qty / Rate diff / Quality / Days / Code / Date")
+            c.drawString(M, H - 29.5 * mm, "D.O / Amount / Qty / Rate diff / Quality / Days / Code / Date / Due")
+            c.drawString(M + colw + gutter, H - 29.5 * mm, "D.O / Amount / Qty / Rate diff / Quality / Days / Code / Date / Due")
             c.restoreState()
 
     doc = BaseDocTemplate(output_path, pagesize=A4, leftMargin=M, rightMargin=M, topMargin=top, bottomMargin=12 * mm,
@@ -230,9 +230,12 @@ def generate_outstanding_do_pdf(data, output_path=None):
     blue = ParagraphStyle("blue", parent=c7, textColor=BLUE, fontName=SERIF_B)
     bluer = ParagraphStyle("bluer", parent=blue, alignment=TA_RIGHT)
     lab = ParagraphStyle("lab", parent=c7, textColor=BLUE, fontSize=6.5)
-    cws = [colw * f for f in (0.15, 0.15, 0.12, 0.08, 0.22, 0.06, 0.07, 0.15)]
+    cws = [colw * f for f in (0.13, 0.13, 0.10, 0.07, 0.17, 0.05, 0.06, 0.13, 0.16)]
+    due_c7 = ParagraphStyle("due7", parent=c7, textColor=RED, fontName=SERIF_B)
 
     def d_ymd(iso):
+        if not iso:
+            return ""
         try:
             return datetime.strptime(iso[:10], "%Y-%m-%d").strftime("%d/%m/%y")
         except ValueError:
@@ -256,26 +259,34 @@ def generate_outstanding_do_pdf(data, output_path=None):
             ur = Paragraph(urdu.shape_for_pdf(p["name_ur"]),
                            ParagraphStyle("ur", fontName=font, fontSize=9, leading=11, alignment=TA_RIGHT))
         topl = Paragraph(f'Dues From Last Item <b>{_money(p["dues_last_item"])}</b><br/>Dues From All Red <b>{_money(p["dues_all_red"])}</b>', lab)
-        rows = [[topl, "", "", "", "", ur, "", ""]]
+        rows = [[topl, "", "", "", "", ur, "", "", ""]]
+        due_rows = []
         for l in p["lines"]:
+            red_line = l.get("is_due")          # credit days complete -> the whole line prints red
+            def _s(base):
+                return ParagraphStyle("x", parent=base, textColor=RED, fontName=SERIF_B) if red_line else base
+            blk, blkr = c7, c7r
             rows.append([
-                Paragraph(l["ref"], c7), Paragraph(_money(l["amount"]), red),
-                Paragraph(_money(l["qty"]) if l["qty"] else "", c7r),
-                Paragraph(_money(l["rate_diff"]) if l["rate_diff"] is not None else "", c7r),
-                Paragraph(l["quality"] or "", redl), Paragraph(str(l["days"]), c7r),
-                Paragraph(l["code"], c7), Paragraph(d_ymd(l["date"]), c7)])
+                Paragraph(l["ref"], _s(blk)), Paragraph(_money(l["amount"]), _s(blkr)),
+                Paragraph(_money(l["qty"]) if l["qty"] else "", _s(blkr)),
+                Paragraph(_money(l["rate_diff"]) if l["rate_diff"] is not None else "", _s(blkr)),
+                Paragraph(l["quality"] or "", _s(blk)), Paragraph(str(l["days"]), _s(blkr)),
+                Paragraph(l["code"], _s(blk)), Paragraph(d_ymd(l["date"]), _s(blk)),
+                Paragraph(d_ymd(l.get("due_date")) + ("<br/>" + ("due today" if l.get("status") == "Due today" else "overdue") if red_line else ""), _s(blk))])
+            due_rows.append((len(rows) - 1, red_line))
         phone = p.get("phone")
         rows.append([Paragraph(_money(p["total"]), blue), "", Paragraph(f'<b>{p["name"]}</b>', ParagraphStyle("nm", parent=c7, alignment=TA_CENTER)), "",
-                     "", Paragraph(phone or "", ParagraphStyle("ph", parent=blue, alignment=TA_RIGHT)), "", ""])
+                     "", Paragraph(phone or "", ParagraphStyle("ph", parent=blue, alignment=TA_RIGHT)), "", "", ""])
         n = len(rows)
         t = Table(rows, colWidths=cws)
         t.setStyle(TableStyle([
-            ("SPAN", (0, 0), (4, 0)), ("SPAN", (5, 0), (7, 0)),
-            ("SPAN", (0, n - 1), (1, n - 1)), ("SPAN", (2, n - 1), (4, n - 1)), ("SPAN", (5, n - 1), (7, n - 1)),
+            ("SPAN", (0, 0), (4, 0)), ("SPAN", (5, 0), (8, 0)),
+            ("SPAN", (0, n - 1), (1, n - 1)), ("SPAN", (2, n - 1), (4, n - 1)), ("SPAN", (5, n - 1), (8, n - 1)),
             ("BOX", (0, 0), (-1, -1), 0.6, TEAL), ("LINEABOVE", (0, n - 1), (-1, n - 1), 0.6, RED_RULE),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 1.2), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.2),
-            ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2)]))
+            ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2)]
+            + [("BACKGROUND", (0, ri), (-1, ri), colors.HexColor("#FDE3E3")) for ri, red_line in due_rows if red_line]))
         story += [KeepTogether([t]), Spacer(1, 3)]
         if data.get("by_city") and last_of_city.get(p.get("city")) == p["party_id"]:
             story.append(Paragraph(f"{p.get('city')} total: {_money(city_totals.get(p.get('city'), 0))}", city_tot))

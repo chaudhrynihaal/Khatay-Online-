@@ -18,7 +18,10 @@
     return h(
       Card,
       { title: b.booking_display, subtitle: (b.voucher_type === "SALE" ? "Sale" : "Purchase") + " booking with " + (b.party_name || "—"),
-        actions: P.canEdit && b.status !== "Cancelled" ? h(Button, { variant: "secondary", icon: "pencil", onClick: () => (window.location.href = P.bookingsUrl + "?status=All&edit=" + b.id) }, "Edit booking") : null },
+        actions: h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
+          h(Button, { variant: "secondary", icon: "printer", onClick: () => window.open(P.confirmPrintUrl, "_blank") }, b.voucher_type === "SALE" ? "Print Sale Order" : "Print PO"),
+          h(Button, { icon: "printer", onClick: () => window.open(P.ledgerPrintUrl, "_blank") }, "Print ledger"),
+          P.canEdit && b.status !== "Cancelled" ? h(Button, { variant: "secondary", icon: "pencil", onClick: () => (window.location.href = P.bookingsUrl + "?status=All&edit=" + b.id) }, "Edit booking") : null) },
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "16px" } },
@@ -33,6 +36,9 @@
         h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "Item"), h("div", { style: { fontSize: "14px" } }, b.item_name || "—")),
         h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "Date"), h("div", { style: { fontSize: "14px" } }, b.date)),
         h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "Delivery Terms"), h("div", { style: { fontSize: "14px" } }, b.delivery_terms || "—")),
+        h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "Credit days"), h("div", { style: { fontSize: "14px" } }, b.credit_days || 0)),
+        h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "GST"), h("div", { style: { fontSize: "14px" } }, b.gst_amount ? money(b.gst_amount) : "No GST (cash contract)")),
+        h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "Broker"), h("div", { style: { fontSize: "14px" } }, b.broker_name || "Direct deal")),
         h("div", null, h("div", { style: { fontSize: "var(--text-caption-size)", color: "var(--text-subtle)" } }, "Status"), h(Badge, { tone: STATUS_TONE[b.status] }, b.status))
       )
     );
@@ -46,7 +52,9 @@
       { key: "do_no", label: "D.O. #", render: (r) => r.do_no || "—" },
       { key: "qty", label: "Qty", numeric: true, align: "right" },
       { key: "rate", label: "Rate", numeric: true, align: "right", render: (r) => money(r.rate) },
+      { key: "gst_amount", label: "GST", numeric: true, align: "right", render: (r) => (r.gst_amount ? money(r.gst_amount) : "—") },
       { key: "amount", label: "Amount", numeric: true, align: "right", emphasis: true, render: (r) => money(r.amount) },
+      { key: "balance", label: "Balance (pending)", numeric: true, align: "right", render: (r) => h("strong", null, r.balance) },
       { key: "mode", label: "Mode", render: (r) => r.mode || "Cash" },
       { key: "description", label: "Description", render: (r) => r.description || "—" },
       {

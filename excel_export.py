@@ -213,24 +213,10 @@ def generate_cashbook_excel(date_from, date_to, output_path=None):
 
 
 def generate_ledger_excel(party_id, date_from=None, date_to=None, output_path=None):
-    conn = _db_module.get_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT name, opening_balance FROM parties WHERE id = ?", (party_id,))
-    party_row = cur.fetchone()
-    party_name = party_row[0] if party_row else "Unknown"
-    opening_balance = (party_row[1] or 0.0) if party_row else 0.0
-
-    query = """SELECT t.date, t.voucher_type, t.voucher_no, t.do_no, q.name, t.qty, t.rate, t.amount
-               FROM transactions t LEFT JOIN quality q ON q.id = t.quality_id
-               WHERE t.party_id = ? AND t.voucher_type != 'BROKERAGE'"""
-    params = [party_id]
-    if date_from and date_to:
-        query += " AND t.date BETWEEN ? AND ?"
-        params += [date_from, date_to]
-    query += " ORDER BY t.date, t.id"
-    cur.execute(query, params)
-    rows = cur.fetchall()
-    conn.close()
+    led = _db_module.get_party_ledger_range(party_id, date_from, date_to)      # same calculation as the screen
+    party_name = led["party"]["name"] if led else "Unknown"
+    opening_balance = led["opening"] if led else 0.0
+    rows = led["rows"] if led else []
 
     wb, ws = _new_workbook("Party Ledger")
     subtitle = f"{party_name}" + (f" - {date_from} to {date_to}" if date_from else "")
@@ -244,17 +230,10 @@ def generate_ledger_excel(party_id, date_from=None, date_to=None, output_path=No
     ws.cell(row=ws.max_row, column=9).number_format = MONEY_FORMAT
     ws.cell(row=ws.max_row, column=2).font = Font(italic=True)
 
-    for t_date, v_type, vno, do_no, item_name, qty, rate, amount in rows:
-        amount = amount or 0
-        ref = _db_module.format_voucher_no(v_type, vno)
-        if v_type in ("SALE", "PAYMENT", "CONTRA_DR", "EXPENSE", "CAPITAL_OUT"):
-            debit, credit = amount, 0
-            balance += amount
-        else:
-            debit, credit = 0, amount
-            balance -= amount
-        ws.append([t_date, v_type, ref, do_no or "", item_name or "", qty or "",
-                   debit or "", credit or "", balance])
+    for r in rows:
+        balance = r["balance"]
+        ws.append([r["date"], r["type"], r["ref"], r["do_no"] or "", r["item"] or "", r["qty"] or "",
+                   r["debit"] or "", r["credit"] or "", balance])
         for c in (7, 8, 9):
             ws.cell(row=ws.max_row, column=c).number_format = MONEY_FORMAT
 
@@ -269,6 +248,8 @@ def generate_ledger_excel(party_id, date_from=None, date_to=None, output_path=No
 
 def generate_trial_balance_excel(output_path=None):
     rows, total_debit, total_credit = _db_module.get_trial_balance()
+    import report_sort
+    rows = report_sort.apply(rows, lambda r: r["name"], lambda r: r["balance"])
 
     wb, ws = _new_workbook("Trial Balance")
     row = _write_title(ws, "Trial Balance", "All parties, all-time")
@@ -318,24 +299,20 @@ def generate_balance_sheet_excel(as_of_date=None, output_path=None):
         ws.cell(row=ws.max_row, column=2).font = BOLD
         ws.cell(row=ws.max_row, column=2).number_format = MONEY_FORMAT
 
+    secs = _db_module.balance_sheet_sections(bs)
     section("ASSETS")
-    line("Cash", bs["cash_balance"])
-    for r in bs["receivables"]:
-        line(f"Receivable — {r['name']}", r["amount"])
-    line("Stock / Inventory", bs["stock_value"])
+    for _l, _a in secs["assets"]:
+        line(_l, _a)
     total("TOTAL ASSETS", bs["total_assets"])
 
     section("LIABILITIES")
-    if not bs["payables"]:
-        line("(none)", 0)
-    for p in bs["payables"]:
-        line(f"Payable — {p['name']}", p["amount"])
+    for _l, _a in secs["liabilities"]:
+        line(_l, _a)
     total("TOTAL LIABILITIES", bs["total_liabilities"])
 
     section("EQUITY")
-    line("Capital Account", bs["capital"])
-    line("Opening Balance Equity", bs["opening_balance_equity"])
-    line("Retained Earnings", bs["retained_earnings"])
+    for _l, _a in secs["equity"]:
+        line(_l, _a)
     total("TOTAL EQUITY", bs["total_equity"])
 
     total("TOTAL LIABILITIES + EQUITY", bs["total_liabilities_and_equity"])
@@ -354,6 +331,13 @@ def generate_stock_excel(with_value=True, output_path=None):
     cur.execute("SELECT id, name, city_area FROM quality ORDER BY name")
     items = cur.fetchall()
     conn.close()
+    import report_sort
+    if report_sort.current():
+        _vals = {}
+        for _it in items:
+            _st = _db_module.get_stock_qty(_it[0])
+            _vals[_it[0]] = _st * (_db_module.get_weighted_avg_purchase_rate(_it[0]) if with_value else 1)
+        items = report_sort.apply(items, lambda it: it[1], lambda it: _vals[it[0]])
 
     wb, ws = _new_workbook("Stock")
     subtitle = f"As of {date_cls.today().isoformat()}" + ("" if with_value else " (quantities only)")
@@ -406,9 +390,11 @@ def generate_profit_excel(date_from, date_to, output_path=None):
         ("Total Sales", profit["total_sales"]), ("Total Purchases", profit["total_purchases"]),
         ("Opening Stock Value", profit["opening_stock_value"]), ("Closing Stock Value", profit["closing_stock_value"]),
         ("Cost of Goods Sold", profit["cogs"]), ("Gross Profit", profit["gross_profit"]),
-        ("Home Expense", profit["home_expense"]), ("Office Expense", profit["office_expense"]),
     ]
-    rows_data += [(e["name"], e["amount"]) for e in profit.get("other_expenses", [])]
+    import report_sort
+    _exp = [{"name": "Home Expense", "amount": profit["home_expense"]}, {"name": "Office Expense", "amount": profit["office_expense"]}] \
+        + list(profit.get("other_expenses", []))
+    rows_data += [(e["name"], e["amount"]) for e in report_sort.apply(_exp, lambda e: e["name"], lambda e: e["amount"])]
     rows_data.append(("Net Profit", profit["net_profit"]))
     for label, value in rows_data:
         ws.append([label, value])
@@ -438,6 +424,9 @@ def generate_profit_excel(date_from, date_to, output_path=None):
 def generate_brokerage_excel(broker_party_id=None, output_path=None):
     rows = _db_module.get_brokerage_report(broker_party_id=broker_party_id)
     summary = _db_module.get_brokerage_summary(broker_party_id=broker_party_id)
+    import report_sort
+    summary = report_sort.apply(summary, lambda s: s["broker_name"], lambda s: s["owed"])
+    rows = report_sort.apply(rows, lambda r: r["party_name"], lambda r: r["brokerage"])
 
     wb, ws = _new_workbook("Brokerage")
     row = _write_title(ws, "Brokerage Report", date_cls.today().isoformat())
