@@ -24,8 +24,11 @@
     );
   }
 
-  function Side({ title, tone, entries, total }) {
-    const withTotal = entries.concat([{ ref: "", date: "", party: "TOTAL", remarks: "", amount: total, _isTotal: true }]);
+  function Side({ title, tone, entries, total, sort }) {
+    // b/f and c/d balancing lines stay at the top / bottom; only real entries are sorted
+    const mid = entries.filter((e) => e.ref !== "b/f" && e.ref !== "c/d");
+    const sorted = (entries.filter((e) => e.ref === "b/f")).concat(window.KhatayDS.sortRows(mid, sort, (e) => e.party, (e) => e.amount), entries.filter((e) => e.ref === "c/d"));
+    const withTotal = sorted.concat([{ ref: "", date: "", party: "TOTAL", remarks: "", amount: total, _isTotal: true }]);
     return h(
       Card,
       { title: title, style: { borderTop: "3px solid " + (tone === "red" ? "var(--red-500)" : "var(--green-500)") }, padding: "none" },
@@ -85,7 +88,7 @@
       Card,
       { title: "Opening Cash" },
       !o.is_set && !o.can_change
-        ? h(Banner, { tone: "info" }, "Opening Cash hasn't been entered yet. An Admin or an editor can enter it once.")
+        ? h(Banner, { tone: "info" }, "Opening Cash hasn't been entered yet. Only an Admin can set it (Opening Cash icon on the Daily Cash Book).")
         : !o.can_change || (o.is_set && !editing)
           ? h("div", { style: { display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" } },
               h("span", { className: "tabular", style: { fontSize: 20, fontWeight: "var(--fw-semibold)" } }, money(o.amount)),
@@ -100,11 +103,13 @@
 
   function Root() {
     const t = P.t;
+    const sort = window.KhatayDS.useReportSort();
     return h(
       React.Fragment,
       null,
       h(DateFilter),
       h(OpeningCash),
+      sort.bar,
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "16px" } },
@@ -114,8 +119,8 @@
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" } },
-        h(Side, { title: "Banaam — money out", tone: "red", entries: t.debit_entries, total: t.total_debit }),
-        h(Side, { title: "Jama — money in", tone: "green", entries: t.credit_entries, total: t.total_credit })
+        h(Side, { title: "Banaam — money out", tone: "red", entries: t.debit_entries, total: t.total_debit, sort }),
+        h(Side, { title: "Jama — money in", tone: "green", entries: t.credit_entries, total: t.total_credit, sort })
       )
     );
   }

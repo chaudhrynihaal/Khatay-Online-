@@ -108,6 +108,52 @@
     );
   }
 
+  /* Edit a booking in place. Once deliveries exist the type, party and
+     item are locked (they're already on real invoices) and the quantity
+     can't go below what was delivered - the server enforces the same. */
+  function EditDialog({ booking, onClose }) {
+    if (!booking) return null;
+    const locked = booking.delivered_qty > 0;
+    const [type, setType] = React.useState(booking.voucher_type);
+    const lockedNote = locked ? "Locked - this booking already has deliveries." : undefined;
+    return h(
+      Dialog,
+      { open: true, onClose: onClose, width: 600, title: "Edit " + booking.booking_display, description: (booking.voucher_type === "SALE" ? "Sale" : "Purchase") + " booking" + (locked ? " - " + booking.delivered_qty + " already delivered" : "") },
+      h(
+        "form",
+        { method: "post", action: urlFor(P.editBookingUrlBase, booking.id) },
+        h(CsrfField, null),
+        h("input", { type: "hidden", name: "voucher_type", value: type }),
+        h("input", { type: "hidden", name: "status", value: P.statusFilter }),
+        h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: "16px" } },
+          h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+            h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)" } }, "Type"),
+            locked ? h("span", { style: { fontWeight: 600 } }, (type === "SALE" ? "Sale" : "Purchase") + "  (locked)")
+              : h(Segmented, { value: type, onChange: setType, options: [{ value: "SALE", label: "Sale" }, { value: "PURCHASE", label: "Purchase" }] })),
+          h(Input, { label: "Date", type: "date", name: "date", defaultValue: booking.date, required: true }),
+          locked
+            ? h(React.Fragment, null,
+                h("input", { type: "hidden", name: "party_id", value: booking.party_id }),
+                h("input", { type: "hidden", name: "quality_id", value: booking.quality_id }),
+                h(Input, { label: "Party", value: booking.party_name || "", readOnly: true, hint: lockedNote }),
+                h(Input, { label: "Item / Quality", value: booking.item_name || "", readOnly: true, hint: lockedNote }))
+            : h(React.Fragment, null,
+                h(ComboboxField, { name: "party_id", label: "Party", options: partyOptions, required: true, defaultValue: booking.party_id, placeholder: "Search…" }),
+                h(ComboboxField, { name: "quality_id", label: "Item / Quality", options: itemOptions, required: true, defaultValue: booking.quality_id, placeholder: "Search…" })),
+          h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" } },
+            h(Input, { label: "Qty" + (locked ? " (min " + booking.delivered_qty + ")" : ""), name: "qty", type: "number", step: "0.01", min: locked ? booking.delivered_qty : "0.01", defaultValue: booking.qty, required: true }),
+            h(Input, { label: "Rate", name: "rate", type: "number", step: "0.01", defaultValue: booking.rate, required: true })),
+          h(Input, { label: "Delivery terms", name: "delivery_terms", defaultValue: booking.delivery_terms || "" })
+        ),
+        h("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "20px" } },
+          h(Button, { type: "button", variant: "secondary", onClick: onClose }, "Cancel"),
+          h(Button, { type: "submit", icon: "check" }, "Save Changes"))
+      )
+    );
+  }
+
   function DeliverModeFields() {
     const [mode, setMode] = React.useState("Cash");
     return h(
@@ -126,7 +172,7 @@
 
   const STATUS_TONE = { Open: "info", Delivered: "ok", Cancelled: "danger" };
 
-  function bookingColumns(setDelivering) {
+  function bookingColumns(setDelivering, setEditing) {
     return [
       { key: "booking_display", label: "Booking #", emphasis: true, render: (r) => h("a", { href: urlFor(P.bookingDetailUrlBase, r.id) }, r.booking_display) },
       { key: "voucher_type", label: "Type", render: (r) => (r.voucher_type === "SALE" ? "Sale" : "Purchase") },
@@ -144,12 +190,13 @@
         label: "",
         align: "right",
         render: (r) =>
-          r.status !== "Open"
+          r.status === "Cancelled"
             ? null
             : h(
                 "div",
                 { style: { display: "flex", justifyContent: "flex-end", gap: "6px" } },
-                h(Button, { size: "sm", onClick: () => setDelivering(r) }, "Deliver"),
+                P.canEdit ? h(Button, { size: "sm", variant: "secondary", icon: "pencil", onClick: () => setEditing(r) }, "Edit") : null,
+                r.status === "Open" ? h(Button, { size: "sm", onClick: () => setDelivering(r) }, "Deliver") : null,
                 r.delivered_qty === 0
                   ? h(
                       "form",
@@ -193,6 +240,8 @@
   function Root() {
     const [delivering, setDelivering] = React.useState(null);
     const bookings = P.bookings || [];
+    // arriving with ?edit=<id> (from a booking's detail page) opens that booking's edit dialog
+    const [editing, setEditing] = React.useState(() => bookings.find((b) => b.id === P.editId) || null);
     return h(
       React.Fragment,
       null,
@@ -214,9 +263,10 @@
         { padding: "none", footer: h(Pagination, { page: 1, pageCount: 1, rangeLabel: bookings.length + (bookings.length === 1 ? " booking" : " bookings") }) },
         bookings.length === 0
           ? h(EmptyState, { icon: "calendar-check", title: P.searchQ ? 'No bookings match "' + P.searchQ + '"' : "No " + P.statusFilter.toLowerCase() + " bookings" })
-          : h("div", { style: { overflowX: "auto" } }, h(DataTable, { columns: bookingColumns(setDelivering), rows: bookings }))
+          : h("div", { style: { overflowX: "auto" } }, h(DataTable, { columns: bookingColumns(setDelivering, setEditing), rows: bookings }))
       ),
-      h(DeliverDialog, { booking: delivering, onClose: () => setDelivering(null) })
+      h(DeliverDialog, { booking: delivering, onClose: () => setDelivering(null) }),
+      h(EditDialog, { booking: editing, onClose: () => setEditing(null) })
     );
   }
 

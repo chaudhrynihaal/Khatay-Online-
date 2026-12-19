@@ -7,7 +7,7 @@
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
   const { Card, DataTable, EmptyState, StatCard, SearchField, Tabs, Input, Button } = DS;
-  const { money, ExportButtons, Segmented } = window.KhatayDS;
+  const { money, ExportButtons, useReportSort, sortRows, Segmented } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
 
@@ -28,6 +28,7 @@
     const all = P.stockLedger || [];
     const [q, setQ] = React.useState("");
     const [hideIdle, setHideIdle] = React.useState("1");
+    const sort = useReportSort();
     const rows = React.useMemo(() => {
       const needle = q.trim().toLowerCase();
       return all.filter((r) => {
@@ -35,6 +36,7 @@
         return !needle || (r.name || "").toLowerCase().includes(needle) || (r.area || "").toLowerCase().includes(needle);
       });
     }, [all, q, hideIdle]);
+    const sortedRows = sortRows(rows, sort, (r) => r.name, (r) => r.closing);
     const total = (k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
     const totalRow = { id: "__total", _isTotal: true, name: "TOTAL", opening: total("opening"), qty_in: total("qty_in"), qty_out: total("qty_out"), closing: total("closing") };
     const bold = (r, v) => h("span", { style: { fontWeight: r._isTotal ? "var(--fw-bold)" : undefined } }, v);
@@ -56,6 +58,7 @@
         "div",
         { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", flexWrap: "wrap" } },
         h(SearchField, { value: q, onChange: (e) => setQ(e.target.value), placeholder: "Find by item or area…", width: 280 }),
+        sort.bar,
         h(Segmented, { value: hideIdle, onChange: setHideIdle, options: [{ value: "1", label: "Items with stock or movement" }, { value: "0", label: "All items" }] })
       ),
       h(
@@ -78,7 +81,7 @@
                     render: (r) => h("span", { style: { fontWeight: "var(--fw-bold)", color: r.closing < 0 ? "var(--red-600)" : undefined } }, qty(r.closing)),
                   },
                 ],
-                rows: rows.concat([totalRow]),
+                rows: sortedRows.concat([totalRow]),
               })
             )
       )
@@ -127,11 +130,13 @@
     const [withValue, setWithValue] = React.useState("1");
     const [q, setQ] = React.useState("");
 
-    const filtered = React.useMemo(() => {
+    const sort = useReportSort();
+    const filteredBase = React.useMemo(() => {
       const needle = q.trim().toLowerCase();
       if (!needle) return allItems;
       return allItems.filter((i) => (i.name || "").toLowerCase().includes(needle) || (i.area || "").toLowerCase().includes(needle));
     }, [allItems, q]);
+    const filtered = sortRows(filteredBase, sort, (i) => i.name, (i) => (withValue === "1" ? i.value : i.stock));
 
     return h(
       React.Fragment,
@@ -147,6 +152,7 @@
         "div",
         { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", marginBottom: "16px", flexWrap: "wrap" } },
         h(SearchField, { value: q, onChange: (e) => setQ(e.target.value), placeholder: "Find by item or area…", width: 280 }),
+        sort.bar,
         h(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap" } },

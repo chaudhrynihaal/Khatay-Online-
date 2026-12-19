@@ -238,8 +238,19 @@ def generate_outstanding_do_pdf(data, output_path=None):
         except ValueError:
             return iso or ""
 
-    story = []
+    city_hd = ParagraphStyle("cityhd", fontName=SERIF_B, fontSize=9, textColor=colors.white, backColor=TEAL,
+                              borderPadding=(2, 3, 2, 3), spaceBefore=4, spaceAfter=5)
+    city_tot = ParagraphStyle("citytot", fontName=SERIF_B, fontSize=8, textColor=TEAL, alignment=TA_RIGHT, spaceAfter=5)
+    city_totals = {c["city"]: c["total"] for c in data.get("cities", [])}
+    last_of_city = {}
     for p in data["parties"]:
+        last_of_city[p.get("city")] = p["party_id"]
+    story = []
+    current_city = None
+    for p in data["parties"]:
+        if data.get("by_city") and p.get("city") != current_city:
+            current_city = p.get("city")
+            story.append(Paragraph(f"City: {current_city}", city_hd))
         ur = ""
         if font and p.get("name_ur"):
             ur = Paragraph(urdu.shape_for_pdf(p["name_ur"]),
@@ -266,6 +277,8 @@ def generate_outstanding_do_pdf(data, output_path=None):
             ("TOPPADDING", (0, 0), (-1, -1), 1.2), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.2),
             ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2)]))
         story += [KeepTogether([t]), Spacer(1, 3)]
+        if data.get("by_city") and last_of_city.get(p.get("city")) == p["party_id"]:
+            story.append(Paragraph(f"{p.get('city')} total: {_money(city_totals.get(p.get('city'), 0))}", city_tot))
     if not story:
         story.append(Paragraph("Nothing outstanding.", c7))
     doc.build(story, canvasmaker=Canvas)

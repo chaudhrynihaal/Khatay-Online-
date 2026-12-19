@@ -124,7 +124,11 @@ def _days_between(a, b):
         return 0
 
 
-def get_outstanding_do(as_of=None, hide_zero=True):
+def get_outstanding_do(as_of=None, hide_zero=True, sort="alpha_asc", city="", by_city=False):
+    """sort: alpha_asc / alpha_desc (by party name) or num_asc / num_desc (by
+    amount outstanding). city filters to one city ("City not set" for
+    parties without one); by_city groups the blocks under city headings
+    (cities A-Z, "City not set" last), each with its own total."""
     as_of = _iso(as_of)
     rows = db.get_receivable_aging(as_of)
 
@@ -176,6 +180,25 @@ def get_outstanding_do(as_of=None, hide_zero=True):
         p["total"] = -total                      # receivables print as negatives
         p["ledger_subtotal"] = total
         out.append(p)
-    out.sort(key=lambda p: p["name"].lower())
-    return {"title": "OutStanding D.O", "as_of": as_of, "branch": None, "parties": out,
+    sort = sort if sort in db.SORT_OPTIONS else "alpha_asc"
+    want = (city or "").strip()
+    for p in out:
+        p["city"] = (info.get(p["party_id"], {}).get("city") or "").strip() or db.NO_CITY_LABEL
+    if want and want.lower() != "all":
+        out = [p for p in out if p["city"].lower() == want.lower()]
+    if sort.startswith("num"):
+        key = lambda p: (p["ledger_subtotal"], p["name"].lower())
+    else:
+        key = lambda p: p["name"].lower()
+    rev = sort.endswith("desc")
+    out.sort(key=key, reverse=rev)
+    cities = {}
+    for p in out:
+        cities.setdefault(p["city"], []).append(p)
+    city_list = [{"city": c, "parties": cities[c], "total": -sum(x["ledger_subtotal"] for x in cities[c])}
+                 for c in sorted(cities, key=lambda c: (c == db.NO_CITY_LABEL, c.lower()))]
+    if by_city:
+        out = [p for c in city_list for p in c["parties"]]
+    return {"title": "OutStanding D.O", "as_of": as_of, "branch": None, "parties": out, "sort": sort,
+            "by_city": bool(by_city), "city_filter": want, "cities": [{"city": c["city"], "total": c["total"]} for c in city_list],
             "grand_total": -sum(p["ledger_subtotal"] for p in out)}

@@ -8,6 +8,7 @@
   <div id="root"></div>
   <script>
     window.__PAGE__ = {
+      bookingsUrl: {{ url_for('bookings')|tojson }},
       {% include "app/_v2_page_data.html" %}
       booking: {{ booking|tojson }},
       deliveries: {{ deliveries|tojson }},

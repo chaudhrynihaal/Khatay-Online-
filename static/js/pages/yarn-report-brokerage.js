@@ -95,9 +95,9 @@
     ];
   }
 
-  function SummaryCard() {
+  function SummaryCard({ sort }) {
     const [clearing, setClearing] = React.useState(null);
-    const summary = P.summary || [];
+    const summary = window.KhatayDS.sortRows(P.summary || [], sort, (r) => r.broker_name || r.name, (r) => r.owed != null ? r.owed : r.balance);
     if (summary.length === 0) return null;
     return h(
       React.Fragment,
@@ -125,13 +125,15 @@
   }
 
   function Root() {
-    const groups = P.groups || [];
+    const sort = window.KhatayDS.useReportSort();
+    const groups = window.KhatayDS.sortRows(P.groups || [], sort, (g) => g.broker_name, (g) => g.subtotal);
     return h(
       React.Fragment,
       null,
       h(Filters),
+      sort.bar,
       h("div", { style: { maxWidth: 280 } }, h(StatCard, { label: "Total Brokerage", value: money(P.total) })),
-      h(SummaryCard),
+      h(SummaryCard, { sort }),
       h(
         Card,
         { padding: "none" },

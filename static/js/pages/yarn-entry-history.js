@@ -6,7 +6,7 @@
   const { Card, Input, Button, EmptyState } = DS;
   const h = React.createElement;
   const P = window.__PAGE__;
-  const TYPES = ["RECEIPT", "PAYMENT", "SALE", "PURCHASE", "EXPENSE", "CAPITAL_IN", "CAPITAL_OUT"];
+  const TYPES = ["RECEIPT", "PAYMENT", "SALE", "PURCHASE", "EXPENSE", "CAPITAL_IN", "CAPITAL_OUT", "BOOKING"];
   const LABEL = (t) => (t || "").replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
   const sel = { height: 40, padding: "0 10px", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", background: "var(--surface-card)", fontSize: 16 };
   const IGNORE = new Set(["id", "created_at"]);

@@ -204,21 +204,23 @@
   }
 
   function LedgerCard() {
+    const sort = window.KhatayDS.useReportSort();
     const [q, setQ] = React.useState("");
     const all = P.rows || [];
     const needle = q.trim().toLowerCase();
-    const rows = needle
+    const filteredRows = needle
       ? all.filter((r) =>
           [r.ref, r.do_no, r.item, r.description, TYPE_LABELS[r.type] || r.type, r.date]
             .some((v) => v && String(v).toLowerCase().includes(needle))
         )
       : all;
+    const rows = window.KhatayDS.sortRows(filteredRows, sort, (r) => r.ref, (r) => (r.debit || 0) + (r.credit || 0));
     return h(
       Card,
       {
         title: "Statement",
         subtitle: all.length + (all.length === 1 ? " entry" : " entries"),
-        actions: h(SearchField, { value: q, onChange: (e) => setQ(e.target.value), placeholder: "Filter by reference, item, description…", width: 300 }),
+        actions: h("div", { style: { display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" } }, sort.bar, h(SearchField, { value: q, onChange: (e) => setQ(e.target.value), placeholder: "Filter by reference, item, description…", width: 300 })),
         padding: "none",
       },
       h(LedgerTable, { rows: rows, filtered: !!needle })

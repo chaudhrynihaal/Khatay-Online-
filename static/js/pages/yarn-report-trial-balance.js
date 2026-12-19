@@ -7,7 +7,7 @@
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
   const { Card, DataTable, EmptyState } = DS;
-  const { money, ExportButtons } = window.KhatayDS;
+  const { money, ExportButtons, useReportSort, sortRows } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
 
@@ -21,12 +21,13 @@
   }
 
   function Root() {
-    const rows = P.rows || [];
+    const sort = useReportSort();
+    const rows = sortRows(P.rows || [], sort, (r) => r.name, (r) => r.balance);
     const withTotal = rows.length ? rows.concat([{ _isTotal: true, name: "TOTAL", debit: P.totalDebit, credit: P.totalCredit, balance: P.totalDebit - P.totalCredit }]) : rows;
     return h(
       React.Fragment,
       null,
-      h(ExportButtons, { pdfUrl: P.pdfUrl, excelUrl: P.excelUrl }),
+      h("div", { style: { display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" } }, sort.bar, h(ExportButtons, { pdfUrl: P.pdfUrl, excelUrl: P.excelUrl })),
       h(
         Card,
         { padding: "none" },

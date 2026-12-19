@@ -43,10 +43,13 @@
 
   function Root() {
     const p = P.profit;
+    const sort = window.KhatayDS.useReportSort();
+    const expenseLines = window.KhatayDS.sortRows([{ id: "home", name: "Home Expense", amount: p.home_expense }, { id: "office", name: "Office Expense", amount: p.office_expense }].concat(p.other_expenses || []), sort, (e) => e.name, (e) => e.amount);
     return h(
       React.Fragment,
       null,
       h(DateFilter),
+      sort.bar,
       h(
         Card,
         { title: "Profit for the period" },
@@ -59,11 +62,9 @@
           h(Row, { label: "− Closing Stock Value (at purchase rate)", value: p.closing_stock_value }),
           h(Row, { label: "Cost of Goods Sold", value: p.cogs }),
           h(Row, { label: "Gross Profit (Sales − COGS)", value: p.gross_profit, emphasis: true }),
-          h(Row, { label: "Home Expense", value: p.home_expense }),
-          h(Row, { label: "Office Expense", value: p.office_expense }),
-          // every expense account opened on the Parties page, whether it
-          // was charged from Capital & Expense or Receipt & Payment
-          (p.other_expenses || []).map((e) => h(Row, { key: e.id, label: e.name, value: e.amount })),
+          // Home / Office and every expense account opened on the Parties page
+          // (charged from Capital & Expense or Receipt & Payment), sortable
+          expenseLines.map((e) => h(Row, { key: e.id, label: e.name, value: e.amount })),
           h(Row, { label: "Net Profit", value: p.net_profit, emphasis: true })
         )
       ),

@@ -2539,6 +2539,7 @@ def bookings():
             saved_voucher = {"id": saved_id, "voucher": db.format_voucher_no(row[0], row[1])}
 
     return render_template("app/bookings.html", parties=parties_list, items=items, bookings=all_bookings,
+                            edit_id=request.args.get("edit", 0, type=int),
                             today=date.today().isoformat(), status_filter=status_filter,
                             saved_voucher=saved_voucher, search_q=search_q)
 
@@ -2552,6 +2553,23 @@ def booking_detail(booking_id):
         return redirect(url_for("bookings"))
     deliveries = db.get_booking_deliveries(booking_id)
     return render_template("app/booking_detail.html", booking=booking, deliveries=deliveries)
+
+
+@app.route("/bookings/<int:booking_id>/edit", methods=["POST"])
+@edit_permission_required
+def edit_booking(booking_id):
+    """Correct a Sale or Purchase booking in place (see db.update_booking)."""
+    status = request.form.get("status", "Open")
+    try:
+        db.update_booking(
+            booking_id, g.user["username"], request.form.get("voucher_type"), request.form.get("date"),
+            int(request.form.get("party_id")), int(request.form.get("quality_id")),
+            float(request.form.get("qty") or 0), float(request.form.get("rate") or 0),
+            request.form.get("delivery_terms", "").strip())
+        flash("Booking updated.", "success")
+    except (ValueError, TypeError) as exc:
+        flash(str(exc) if isinstance(exc, ValueError) and str(exc) else "Please fill every required field with valid values.", "error")
+    return redirect(request.form.get("return_to") or url_for("bookings", status=status))
 
 
 @app.route("/bookings/<int:booking_id>/deliver", methods=["POST"])
@@ -2905,14 +2923,18 @@ def _aging_report(kind):
     rows = db.get_receivable_aging(as_of) if kind == "receivable" else db.get_payable_aging(as_of)
     # city totals always reflect the whole book; the party list honours the filter
     everything = db.apply_aging_view(rows, sort=sort)
-    view = db.apply_aging_view(rows, city=city, sort=sort)
+    by_city = request.args.get("by_city") == "1"
+    view = db.apply_aging_view(rows, city=city, sort=sort, group_by_city=by_city)
     extra = {}
     if kind == "receivable":
         hide_zero = request.args.get("hide_zero", "1") != "0"
-        extra = {"view": request.args.get("view") or "ledger", "hide_zero": hide_zero,
-                 "do_data": _outstanding_do(as_of, hide_zero)}
+        # The Receivable Ledger is the Outstanding D.O report (the only view).
+        extra = {"view": "do", "hide_zero": hide_zero, "by_city": request.args.get("by_city") == "1",
+                 "do_data": _outstanding_do(as_of, hide_zero, sort, city, request.args.get("by_city") == "1")}
     return render_template(f"app/{kind}.html", groups=view["groups"], total=view["total"], overdue=view["overdue"],
-                           as_of=as_of, city=city, sort=sort, cities=db.list_party_cities(), **extra,
+                           as_of=as_of, city=city, sort=sort, cities=db.list_party_cities(), by_city_flag=by_city,
+                           city_groups=[{"city": c["city"], "total": c["total"], "groups": c["groups"]} for c in view["cities"]],
+                           **extra,
                            city_totals=[{"city": c["city"], "total": c["total"], "overdue": c["overdue"]}
                                         for c in everything["cities"]])
 
@@ -2930,7 +2952,7 @@ def _daily_book(day):
 def report_daily_cashbook():
     day = request.args.get("date") or date.today().isoformat()
     return render_template("app/daily_cashbook.html", book=_daily_book(day), day=day,
-                            is_admin=g.user["role"] == "admin")
+                            is_admin=g.user["role"] == "admin", opening=_opening_cash_context())
 
 
 @app.route("/api/reports/daily-cash-book")
@@ -2942,11 +2964,13 @@ def api_daily_cash_book():
 @app.route("/api/reports/outstanding-do")
 @company_required
 def api_outstanding_do():
-    return jsonify(_outstanding_do(request.args.get("as_of"), request.args.get("hide_zero", "1") != "0"))
+    return jsonify(_outstanding_do(request.args.get("as_of"), request.args.get("hide_zero", "1") != "0",
+                                   request.args.get("sort") or "alpha_asc", request.args.get("city") or "",
+                                   request.args.get("by_city") == "1"))
 
 
-def _outstanding_do(as_of, hide_zero=True):
-    data = report_builders.get_outstanding_do(as_of, hide_zero)
+def _outstanding_do(as_of, hide_zero=True, sort="alpha_asc", city="", by_city=False):
+    data = report_builders.get_outstanding_do(as_of, hide_zero, sort, city, by_city)
     data["branch"] = settings.get_branch_name() or settings.get_company_name().upper()
     return data
 
@@ -2962,59 +2986,62 @@ def entry_history():
     return render_template("app/entry_history.html", rows=rows, users=users, f=f)
 
 
+def _opening_cash_context():
+    amount, as_of = settings.get_opening_cash_balance()
+    is_admin = g.user["role"] == "admin"
+    is_set = settings.opening_cash_is_set()
+    return {
+        "amount": amount, "date": as_of or "", "is_set": is_set, "is_admin": is_admin,
+        # only an Admin can set or change Opening Cash (first entry included)
+        "can_change": is_admin,
+        "code_required": settings.opening_cash_code_required() and is_set,
+        "code_is_set": settings.opening_cash_code_required(),
+        "log": settings.get_opening_cash_log() if is_admin else [],
+    }
+
+
 @app.route("/reports/cashbook")
 @company_required
 def report_cashbook():
     date_from = request.args.get("from") or date.today().replace(day=1).isoformat()
     date_to = request.args.get("to") or date.today().isoformat()
     t = db.get_cash_taccount(date_from, date_to)
-    amount, as_of = settings.get_opening_cash_balance()
-    is_admin = g.user["role"] == "admin"
-    is_set = settings.opening_cash_is_set()
-    opening = {
-        "amount": amount, "date": as_of or "", "is_set": is_set, "is_admin": is_admin,
-        # first-time entry is open to anyone who can edit; changes after that are Admin-only
-        "can_change": is_admin or (not is_set and bool(g.user["can_edit"])),
-        "code_required": settings.opening_cash_code_required() and is_set,
-        "code_is_set": settings.opening_cash_code_required(),
-        "log": settings.get_opening_cash_log() if is_admin else [],
-    }
+    opening = _opening_cash_context()
     return render_template("app/cashbook.html", t=t, date_from=date_from, date_to=date_to, opening=opening)
 
 
 @app.route("/reports/cashbook/opening-cash", methods=["POST"])
 @company_required
 def save_opening_cash():
-    """One-time Opening Cash entry; afterwards Admin-only, audited, and
-    gated by the Admin's optional security code."""
+    """Set or change Opening Cash - Admin only (first entry included),
+    audited, and gated by the Admin's optional security code. Works from the
+    Opening Cash icon on the Daily Cash Book and from the Cash Book card."""
     is_admin = g.user["role"] == "admin"
     is_set = settings.opening_cash_is_set()
-    if is_set and not is_admin:
-        flash("Opening Cash is already set - only an Admin can change it.", "error")
-        return redirect(url_for("report_cashbook"))
-    if not is_set and not (is_admin or g.user["can_edit"]):
-        flash("You don't have permission to enter Opening Cash.", "error")
-        return redirect(url_for("report_cashbook"))
+    back = request.form.get("return_to") or ""
+    dest = back if back.startswith("/") and not back.startswith("//") else url_for("report_cashbook")
+    if not is_admin:
+        flash("Only an Admin can set or change Opening Cash.", "error")
+        return redirect(dest)
     if is_set and not settings.check_opening_cash_code(request.form.get("security_code", "")):
         flash("Wrong security code - Opening Cash was not changed.", "error")
-        return redirect(url_for("report_cashbook"))
+        return redirect(dest)
     try:
         amount = float(request.form.get("opening_cash_balance") or 0)
     except ValueError:
         flash("Enter the opening cash amount as a number.", "error")
-        return redirect(url_for("report_cashbook"))
+        return redirect(dest)
     as_of = request.form.get("opening_cash_date") or None
     if not as_of:
         flash("Choose the date this opening cash is as of.", "error")
-        return redirect(url_for("report_cashbook"))
+        return redirect(dest)
     settings.change_opening_cash(amount, as_of, g.user["username"])
-    # Admin can also set / change / clear the security code from this form
-    if is_admin and "new_security_code" in request.form and request.form.get("new_security_code", "").strip():
+    if request.form.get("new_security_code", "").strip():
         settings.set_opening_cash_code(request.form["new_security_code"])
-    if is_admin and request.form.get("clear_security_code") == "1":
+    if request.form.get("clear_security_code") == "1":
         settings.set_opening_cash_code("")
     flash("Opening Cash saved.", "success")
-    return redirect(url_for("report_cashbook"))
+    return redirect(dest)
 
 
 @app.route("/reports/profit")
@@ -3347,7 +3374,9 @@ def report_pdf(report_name):
         elif report_name == "outstanding_do":
             import pdf_daily
             path = pdf_daily.generate_outstanding_do_pdf(
-                _outstanding_do(request.args.get("as_of"), request.args.get("hide_zero", "1") != "0"))
+                _outstanding_do(request.args.get("as_of"), request.args.get("hide_zero", "1") != "0",
+                                request.args.get("sort") or "alpha_asc", request.args.get("city") or "",
+                                request.args.get("by_city") == "1"))
         else:
             flash("Unknown report.", "error")
             return redirect(url_for("dashboard"))
@@ -3512,16 +3541,61 @@ def company_settings():
             logo_file.save(os.path.join(tenant_dir, filename))
             settings.set_logo_filename(filename)
 
+        # --- watermark (printed on vouchers and delivery orders) ---
+        import watermark
+        src = request.form.get("wm_source", "off")
+        settings.set_wm("wm_source", src if src in {s["id"] for s in watermark.SOURCES} else "off")
+        settings.set_wm("wm_text", request.form.get("wm_text", "").strip()[:60])
+        design = request.form.get("wm_design", "diagonal")
+        settings.set_wm("wm_design", design if design in {d["id"] for d in watermark.DESIGNS} else "diagonal")
+        strength = request.form.get("wm_strength", "medium")
+        settings.set_wm("wm_strength", strength if strength in watermark.STRENGTH_ALPHA else "medium")
+        wm_file = request.files.get("wm_image")
+        if wm_file and wm_file.filename:
+            ext = os.path.splitext(wm_file.filename)[1].lower()
+            if ext not in watermark.IMAGE_EXTS:
+                flash("Watermark image must be a PNG, JPG, or GIF.", "error")
+                return redirect(url_for("company_settings"))
+            tenant_dir = os.path.dirname(os.path.abspath(db.get_active_db_path()))
+            fname = f"watermark{ext}"
+            wm_file.save(os.path.join(tenant_dir, fname))
+            settings.set_wm("wm_filename", fname)
+        if settings.get_wm("wm_source") == "image" and not watermark._image_path(watermark.get_config()):
+            flash("Choose an image to upload for the watermark.", "error")
+        elif settings.get_wm("wm_source") == "text" and not settings.get_wm("wm_text"):
+            flash("Type the words for the watermark.", "error")
+
         flash("Settings saved.", "success")
         return redirect(url_for("company_settings"))
 
+    import watermark
+    wm = watermark.get_config()
+    wm["has_image"] = bool(watermark._image_path(wm))
     logo_filename = settings.get_logo_filename()
     return render_template("app/settings.html", company_name=settings.get_company_name(),
                             theme=settings.get_theme(), themes=ui_theme.THEMES,
                             warehouse_address=settings.get_warehouse_address(),
                             branch_name=settings.get_branch_name(),
+                            wm=wm, wm_designs=watermark.DESIGNS, wm_sources=watermark.SOURCES,
                             logo_filename=logo_filename,
                             notification_email=settings.get_notification_email())
+
+
+@app.route("/settings/watermark-preview")
+@company_required
+def watermark_preview():
+    """A sample voucher page with the saved watermark (or the options in the
+    query string, so a choice can be previewed before saving)."""
+    import watermark
+    cfg = watermark.get_config()
+    for k in ("source", "text", "design", "strength"):
+        if request.args.get(k):
+            cfg[k] = request.args[k]
+    path = os.path.join(os.path.dirname(os.path.abspath(db.get_active_db_path())), "WatermarkPreview.pdf")
+    watermark.preview_pdf(path, cfg)
+    resp = send_file(path, as_attachment=False)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/logo/<filename>")

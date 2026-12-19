@@ -1,78 +1,17 @@
-/* Receivable Ledger - wired to app.py's report_receivable() route.
-   Every unpaid sale invoice, grouped by party with a subtotal, as of a
-   chosen date (aging/overdue status is computed relative to as_of
-   server-side via db.get_receivable_aging - FIFO against each party's
-   credit-days terms). */
+/* Receivable Ledger = the Outstanding D.O report (the only view). Party
+   blocks in the old software's layout, with Alphabetical / Numerical,
+   Ascending / Descending and City-wise options, a city filter, and a PDF
+   that matches the screen. */
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
-  const { Card, Input, Button, StatCard, EmptyState } = DS;
-  const { money, AgingControls, CityTotals, GroupedTable } = window.KhatayDS;
+  const { Card, Input, Button } = DS;
+  const { money, AgingControls, CityTotals } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
-
-  function DateOnly() {
-    return h("form", { method: "get", action: P.nav.reportReceivable, style: { display: "flex", gap: 10, alignItems: "end" } },
-      h("input", { type: "hidden", name: "view", value: "do" }), h("input", { type: "hidden", name: "hide_zero", value: P.hideZero ? "1" : "0" }),
-      h(Input, { label: "Status as of", type: "date", name: "as_of", defaultValue: P.asOf }),
-      h(Button, { type: "submit", variant: "secondary" }, "Refresh"));
-  }
-
-  function DateFilter() {
-    return h(AgingControls, { action: P.nav.reportReceivable, asOf: P.asOf, city: P.city, sort: P.sort, cities: P.cities, pdfUrl: P.pdfUrl, excelUrl: P.excelUrl });
-  }
-
-  function statusText(r) {
-    if (r.is_overdue) return "Overdue by " + r.days + "d";
-    if (r.status === "Due today") return "Due today";
-    return "Not due (" + r.days + "d)";
-  }
-
-  function columns() {
-    return [
-      { key: "voucher_display", label: "Inv # / Party", emphasis: true, render: (r) => h("span", { style: { whiteSpace: "nowrap" } }, r.voucher_display) },
-      { key: "date", label: "Date" },
-      { key: "do_no", label: "D.O.#", render: (r) => r.do_no || "—" },
-      { key: "item_name", label: "Item", render: (r) => r.item_name || "—" },
-      { key: "qty", label: "Qty", numeric: true, align: "right", render: (r) => (r.qty ? r.qty : "—") },
-      { key: "rate", label: "Rate", numeric: true, align: "right", render: (r) => (r.rate ? money(r.rate) : "—") },
-      { key: "full_amount", label: "Full Amount", numeric: true, align: "right", render: (r) => money(r.full_amount) },
-      { key: "outstanding", label: "Remaining", numeric: true, align: "right", render: (r) => money(r.outstanding) },
-      { key: "credit_days", label: "Credit Days" },
-      { key: "due_date", label: "Due Date", render: (r) => r.due_date || "—" },
-      {
-        key: "days", label: "Days Outstanding", numeric: true, align: "right",
-        render: (r) => h("span", { style: { color: r.is_overdue ? "var(--red-600)" : undefined, fontWeight: r.is_overdue ? "var(--fw-semibold)" : undefined } }, r.days),
-      },
-      { key: "status", label: "Status", render: (r) => h("span", { style: { color: r.is_overdue ? "var(--red-600)" : undefined, fontWeight: r.is_overdue ? "var(--fw-semibold)" : undefined } }, statusText(r)) },
-    ];
-  }
-
-  function groupLabel(g) {
-    return h(
-      "span",
-      null,
-      g.party_name,
-      g.party_phone ? h("span", { style: { fontWeight: "var(--fw-regular)", color: "var(--text-subtle)" } }, "  ·  " + g.party_phone) : null
-    );
-  }
 
   const NAVY = "#000080", TEAL = "#008080", BLUE = "#0000FF", RED = "#CC0000", RULE = "#8B0000";
   const fmt = (v) => (v === null || v === undefined ? "" : (v < 0 ? "-" : "") + Math.abs(Math.round(v)).toLocaleString("en-US"));
   const dmy = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(2, 4) : "");
-
-  function ViewSwitch() {
-    const base = P.nav.reportReceivable;
-    const qs = (view) => base + "?" + new URLSearchParams({ as_of: P.asOf, city: P.city || "", sort: P.sort || "", view, hide_zero: P.hideZero ? "1" : "0" }).toString();
-    const pill = (on) => ({ padding: "10px 14px", background: on ? "var(--indigo-600)" : "var(--surface-card)", color: on ? "#fff" : "var(--text-body)", fontWeight: on ? 600 : 400 });
-    return h("div", { style: { display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" } },
-      h("div", { style: { display: "flex", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", overflow: "hidden" } },
-        h("a", { href: qs("ledger"), style: pill(P.view !== "do") }, "Ledger view"),
-        h("a", { href: qs("do"), style: pill(P.view === "do") }, "Outstanding D.O view")),
-      P.view === "do" ? h("label", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 14 } },
-        h("input", { type: "checkbox", checked: P.hideZero, onChange: (e) => { window.location.href = base + "?" + new URLSearchParams({ as_of: P.asOf, view: "do", hide_zero: e.target.checked ? "1" : "0" }).toString(); } }),
-        "Hide parties with zero balance") : null,
-      P.view === "do" ? h(Button, { icon: "printer", onClick: () => window.open(P.doPdfUrl + "?" + new URLSearchParams({ as_of: P.asOf, hide_zero: P.hideZero ? "1" : "0" }).toString(), "_blank") }, "Print / Download PDF (Outstanding D.O)") : null);
-  }
 
   function PartyBlock({ p }) {
     const cell = { padding: "2px 6px", fontSize: 13 };
@@ -108,45 +47,28 @@
           h("div", { style: { fontWeight: 700 } }, d.branch)),
         h("div", { style: { borderTop: "2px solid " + RULE, marginBottom: 10 } }),
         d.parties.length === 0 ? h("div", { style: { textAlign: "center", padding: 24, color: "#666" } }, "Nothing outstanding.") :
-          h("div", { className: "k-do-cols", style: { columnCount: 2, columnGap: 16 } }, d.parties.map((p) => h(PartyBlock, { key: p.party_id, p })))));
+          d.by_city
+            ? d.cities.map((c) => h("div", { key: c.city, style: { marginBottom: 14 } },
+                h("div", { style: { background: TEAL, color: "#fff", fontWeight: 700, padding: "3px 10px", marginBottom: 8, display: "flex", justifyContent: "space-between" } }, h("span", null, "City: " + c.city), h("span", null, fmt(c.total))),
+                h("div", { className: "k-do-cols", style: { columnCount: 2, columnGap: 16 } }, d.parties.filter((p) => p.city === c.city).map((p) => h(PartyBlock, { key: p.party_id, p })))))
+            : h("div", { className: "k-do-cols", style: { columnCount: 2, columnGap: 16 } }, d.parties.map((p) => h(PartyBlock, { key: p.party_id, p })))));
   }
 
   function Root() {
-    if (P.view === "do") return h(React.Fragment, null, h(DateOnly), h(ViewSwitch), h(OutstandingDO));
-    const groups = P.groups || [];
-    return h(
-      React.Fragment,
-      null,
-      h(ViewSwitch),
-      h(DateFilter),
+    const d = P.doData;
+    return h(React.Fragment, null,
+      h(AgingControls, { action: P.nav.reportReceivable, asOf: P.asOf, city: P.city, sort: P.sort, cities: P.cities, byCity: P.byCity, hideZero: P.hideZero,
+        pdfUrl: P.doPdfUrl, excelUrl: P.excelUrl }),
+      h("label", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 14 } },
+        h("input", { type: "checkbox", checked: P.hideZero, onChange: (e) => { const q = new URLSearchParams(window.location.search); q.set("hide_zero", e.target.checked ? "1" : "0"); window.location.search = q.toString(); } }),
+        "Hide parties with zero balance"),
       h(CityTotals, { totals: P.cityTotals, label: "receivable", action: P.nav.reportReceivable, asOf: P.asOf, sort: P.sort, activeCity: P.city }),
-      h(
-        "div",
-        { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "16px" } },
-        h(StatCard, { label: "Total Outstanding", value: money(P.total) }),
-        h(StatCard, { label: "Overdue", value: money(P.overdue), tone: P.overdue > 0 ? "danger" : "neutral" })
-      ),
-      h(
-        Card,
-        { padding: "none" },
-        groups.length === 0
-          ? h(EmptyState, { icon: "circle-check", title: "Nothing outstanding — every sale invoice is fully paid." })
-          : h(
-              "div",
-              { style: { overflowX: "auto" } },
-              h(GroupedTable, {
-                columns: columns(),
-                subtotalKey: "outstanding",
-                groups: groups.map((g) => ({ label: groupLabel(g), subtotal: g.subtotal, rows: g.rows })),
-              })
-            )
-      )
-    );
+      h(OutstandingDO));
   }
 
   window.KhatayDS.mountShell({
     activeId: "report-receivable",
-    topbar: { breadcrumb: "Reports", title: "Receivable Ledger" },
+    topbar: { breadcrumb: "Reports", title: "Receivable Ledger - Outstanding D.O" },
     content: h(Root),
   });
 })();

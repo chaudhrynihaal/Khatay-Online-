@@ -11,6 +11,8 @@
       {% include "app/_v2_page_data.html" %}
       day: {{ day|tojson }},
       book: {{ book|tojson }},
+      opening: {{ opening|tojson }},
+      openingCashUrl: {{ url_for('save_opening_cash')|tojson }},
       tAccountUrl: {{ url_for('report_cashbook')|tojson }},
       pdfUrl: {{ url_for('report_pdf', report_name='daily_cashbook')|tojson }},
       excelUrl: {{ url_for('report_excel', report_name='daily_cashbook')|tojson }},

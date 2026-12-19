@@ -38,6 +38,8 @@
 
   function OverallView() {
     const ledger = P.ledger;
+    const sort = window.KhatayDS.useReportSort();
+    const sortedLedgerRows = ledger ? window.KhatayDS.sortRows(ledger.rows, sort, (r) => r.party_name, (r) => r.amount) : [];
     return h(
       React.Fragment,
       null,
@@ -52,6 +54,7 @@
           placeholder: "Search…",
         })
       ),
+      ledger ? h("div", { style: { marginTop: 12 } }, sort.bar) : null,
       !ledger
         ? h(Card, { padding: "none", style: { marginTop: "16px" } }, h(EmptyState, { icon: "notebook-text", title: "Pick an item to see its ledger" }))
         : h(
@@ -77,7 +80,7 @@
                   { key: "amount", label: "Amount", numeric: true, align: "right", render: (r) => money(r.amount) },
                   { key: "balance", label: "Balance", numeric: true, align: "right", emphasis: true },
                 ],
-                rows: ledger.rows,
+                rows: sortedLedgerRows,
               })
             )
           )
@@ -85,10 +88,11 @@
   }
 
   function CountView() {
-    const rows = P.summary || [];
+    const sort = window.KhatayDS.useReportSort();
+    const rows = window.KhatayDS.sortRows(P.summary || [], sort, (r) => r.name, (r) => r.net_qty);
     return h(
       Card,
-      { title: "By Count - total quantity purchased/sold per item", padding: "none" },
+      { title: "By Count - total quantity purchased/sold per item", actions: sort.bar, padding: "none" },
       rows.length === 0
         ? h(EmptyState, { icon: "notebook-text", title: "No purchase/sale activity yet" })
         : h(
@@ -109,10 +113,11 @@
   }
 
   function RateView() {
-    const rows = P.summary || [];
+    const sort = window.KhatayDS.useReportSort();
+    const rows = window.KhatayDS.sortRows(P.summary || [], sort, (r) => r.name, (r) => r.sale_rate_avg || r.purchase_rate_avg);
     return h(
       Card,
-      { title: "By Rate - purchase/sale rate range per item", padding: "none" },
+      { title: "By Rate - purchase/sale rate range per item", actions: sort.bar, padding: "none" },
       rows.length === 0
         ? h(EmptyState, { icon: "notebook-text", title: "No purchase/sale activity yet" })
         : h(

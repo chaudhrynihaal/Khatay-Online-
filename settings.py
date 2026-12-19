@@ -199,3 +199,12 @@ def get_branch_name():
 
 def set_branch_name(name):
     _set("branch_name", (name or "").strip())
+
+
+# --- watermark (see watermark.py) ---
+def get_wm(key, default=""):
+    return _get(key) or default
+
+
+def set_wm(key, value):
+    _set(key, value or "")

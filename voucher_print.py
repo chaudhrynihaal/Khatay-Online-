@@ -221,7 +221,23 @@ def _build_pdf(output_path, flow, pagesize=A4, margins=(15, 15, 15, 15)):
         output_path, pagesize=pagesize,
         topMargin=top * mm, bottomMargin=bottom * mm, leftMargin=left * mm, rightMargin=right * mm,
     )
-    doc.build(flow)
+    cfg = None
+    try:
+        import watermark
+        c = watermark.get_config()
+        cfg = c if watermark.active(c) else None
+    except Exception:
+        cfg = None          # a watermark problem must never stop a voucher printing
+    if cfg:
+        # painted first on every page, so it sits behind the voucher content
+        def _wm(canvas, _doc):
+            try:
+                watermark.draw(canvas, _doc, cfg)
+            except Exception:
+                pass
+        doc.build(flow, onFirstPage=_wm, onLaterPages=_wm)
+    else:
+        doc.build(flow)
     return output_path
 
 

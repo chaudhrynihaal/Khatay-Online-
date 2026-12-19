@@ -11,7 +11,7 @@
   const P = window.__PAGE__;
 
   function DateFilter() {
-    return h(AgingControls, { action: P.nav.reportPayable, asOf: P.asOf, city: P.city, sort: P.sort, cities: P.cities, pdfUrl: P.pdfUrl, excelUrl: P.excelUrl });
+    return h(AgingControls, { action: P.nav.reportPayable, asOf: P.asOf, city: P.city, sort: P.sort, cities: P.cities, byCity: P.byCity, pdfUrl: P.pdfUrl, excelUrl: P.excelUrl });
   }
 
   function statusText(r) {
@@ -57,11 +57,15 @@
           : h(
               "div",
               { style: { overflowX: "auto" } },
-              h(GroupedTable, {
-                columns: columns(),
-                subtotalKey: "outstanding",
-                groups: groups.map((g) => ({ label: g.party_name, subtotal: g.subtotal, rows: g.rows })),
-              })
+              P.byCity
+                ? (P.cityGroups || []).map((c) => h("div", { key: c.city },
+                    h("div", { style: { background: "var(--surface-sunken)", fontWeight: 700, padding: "8px 14px", display: "flex", justifyContent: "space-between" } }, h("span", null, "City: " + c.city), h("span", null, money(c.total))),
+                    h(GroupedTable, { columns: columns(), subtotalKey: "outstanding", groups: c.groups.map((g) => ({ label: g.party_name, subtotal: g.subtotal, rows: g.rows })) })))
+                : h(GroupedTable, {
+                    columns: columns(),
+                    subtotalKey: "outstanding",
+                    groups: groups.map((g) => ({ label: g.party_name, subtotal: g.subtotal, rows: g.rows })),
+                  })
             )
       )
     );

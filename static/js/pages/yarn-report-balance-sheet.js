@@ -5,7 +5,7 @@
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
   const { Card, DataTable, StatCard, Banner } = DS;
-  const { money, ExportButtons } = window.KhatayDS;
+  const { money, ExportButtons, useReportSort, sortRows } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
 
@@ -16,8 +16,8 @@
     ];
   }
 
-  function Section({ title, rows, totalLabel, totalAmount }) {
-    const withTotal = rows.concat([{ _isTotal: true, name: totalLabel, amount: totalAmount }]);
+  function Section({ title, rows, totalLabel, totalAmount, sort }) {
+    const withTotal = sortRows(rows, sort, (r) => r.name, (r) => r.amount).concat([{ _isTotal: true, name: totalLabel, amount: totalAmount }]);
     return h(
       Card,
       { title: title, padding: "none" },
@@ -27,6 +27,7 @@
 
   function Root() {
     const bs = P.bs;
+    const sort = useReportSort();
     const assetRows = [{ name: "Cash", amount: bs.cash_balance }]
       .concat(bs.receivables.map((r) => ({ name: "Receivable — " + r.name, amount: r.amount })))
       .concat([{ name: "Stock / Inventory", amount: bs.stock_value }]);
@@ -44,7 +45,7 @@
     return h(
       React.Fragment,
       null,
-      h(ExportButtons, { pdfUrl: P.pdfUrl, excelUrl: P.excelUrl }),
+      h("div", { style: { display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap", marginBottom: 12 } }, sort.bar, h(ExportButtons, { pdfUrl: P.pdfUrl, excelUrl: P.excelUrl })),
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "16px", marginBottom: "16px" } },
@@ -57,9 +58,9 @@
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "1fr", gap: "16px" } },
-        h(Section, { title: "Assets", rows: assetRows, totalLabel: "TOTAL ASSETS", totalAmount: bs.total_assets }),
-        h(Section, { title: "Liabilities", rows: liabilityRows, totalLabel: "TOTAL LIABILITIES", totalAmount: bs.total_liabilities }),
-        h(Section, { title: "Equity", rows: equityRows, totalLabel: "TOTAL EQUITY", totalAmount: bs.total_equity })
+        h(Section, { title: "Assets", sort, rows: assetRows, totalLabel: "TOTAL ASSETS", totalAmount: bs.total_assets }),
+        h(Section, { title: "Liabilities", sort, rows: liabilityRows, totalLabel: "TOTAL LIABILITIES", totalAmount: bs.total_liabilities }),
+        h(Section, { title: "Equity", sort, rows: equityRows, totalLabel: "TOTAL EQUITY", totalAmount: bs.total_equity })
       )
     );
   }

@@ -268,7 +268,7 @@
     const { Icon } = DS;
     return h(
       "div",
-      { className: "k-shell" + (menuOpen ? " k-menu-open" : ""), style: { display: "flex", height: "100%", background: "var(--surface-app)", fontFamily: "var(--font-sans)", position: "relative" } },
+      { className: "k-shell" + (menuOpen ? " k-menu-open" : "") + (String(activeId || "").startsWith("report") ? " k-report" : ""), style: { display: "flex", height: "100%", background: "var(--surface-app)", fontFamily: "var(--font-sans)", position: "relative" } },
       h("div", { className: "k-backdrop", onClick: () => setMenuOpen(false) }),
       h(SidebarNav, {
         className: "k-sidebar",
@@ -822,45 +822,83 @@
   }
 
 
-  /* Receivable/Payable ledger toolbar: as-of date, city filter ("All
-     cities" + every city + "City not set"), sort order, and the
-     print/export buttons - which carry the same city/sort so what's
-     printed matches what's on screen. "Group by city" only affects the
-     printed/exported copy (city headings with a total each). */
-  const SORT_CHOICES = [
-    { value: "alpha_asc", label: "Alphabetically, A to Z" },
-    { value: "alpha_desc", label: "Alphabetically, Z to A" },
-    { value: "num_asc", label: "Numerically, smallest to largest" },
-    { value: "num_desc", label: "Numerically, largest to smallest" },
-  ];
+  /* Sorting used by every report: "Sort by" Alphabetical (name) or
+     Numerical (amount), "Order" Ascending or Descending. The two values
+     travel as one `sort` code (alpha_asc / alpha_desc / num_asc / num_desc)
+     that the server understands. */
+  function splitSort(code) {
+    const c = code || "alpha_asc";
+    return { by: c.startsWith("num") ? "num" : "alpha", order: c.endsWith("desc") ? "desc" : "asc" };
+  }
 
-  function AgingControls({ action, asOf, city, sort, cities, pdfUrl, excelUrl }) {
+  /* Receivable (Outstanding D.O) / Payable toolbar: as-of date, city filter
+     ("All cities" + every city + "City not set"), Alphabetical / Numerical,
+     Ascending / Descending and City-wise grouping, plus print/export buttons
+     that carry the same choices so the printout matches the screen. */
+  function AgingControls({ action, asOf, city, sort, cities, pdfUrl, excelUrl, byCity, hideZero, extraHidden }) {
     const { Input, Button } = DS;
-    const qs = new URLSearchParams(window.location.search);
-    const [byCity, setByCity] = React.useState(qs.get("by_city") === "1");
+    const init = splitSort(sort);
+    const [by, setBy] = React.useState(init.by);
+    const [order, setOrder] = React.useState(init.order);
+    const [cityWise, setCityWise] = React.useState(!!byCity);
+    const [cityVal, setCityVal] = React.useState(city || "");
     const formRef = React.useRef(null);
-    const submit = () => formRef.current && formRef.current.requestSubmit();
+    const code = by + "_" + order;
+    const submitSoon = () => setTimeout(() => formRef.current && formRef.current.requestSubmit(), 0);
     const selStyle = { height: 40, padding: "0 10px", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", background: "var(--surface-card)", fontSize: 16 };
     const lbl = { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)", color: "var(--text-body)" };
+    const field = (label, children) => h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, h("label", { style: lbl }, label), children);
     return h(
       "form",
       { ref: formRef, method: "get", action, className: "k-filter-bar", style: { display: "flex", gap: "12px", alignItems: "end", flexWrap: "wrap" } },
+      h("input", { type: "hidden", name: "sort", value: code }),
+      hideZero !== undefined ? h("input", { type: "hidden", name: "hide_zero", value: hideZero ? "1" : "0" }) : null,
       h(Input, { label: "Status as of", type: "date", name: "as_of", defaultValue: asOf }),
-      h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
-        h("label", { style: lbl }, "City"),
-        h("select", { name: "city", defaultValue: city || "", onChange: submit, style: selStyle },
-          h("option", { value: "" }, "All cities"),
-          (cities || []).map((c) => h("option", { key: c, value: c }, c)))),
-      h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
-        h("label", { style: lbl }, "Sort by"),
-        h("select", { name: "sort", defaultValue: sort || "alpha_asc", onChange: submit, style: selStyle },
-          SORT_CHOICES.map((o) => h("option", { key: o.value, value: o.value }, o.label)))),
+      field("City", h("select", { name: "city", value: cityVal, onChange: (e) => { setCityVal(e.target.value); submitSoon(); }, style: selStyle },
+        h("option", { value: "" }, "All cities"), (cities || []).map((c) => h("option", { key: c, value: c }, c)))),
+      field("Sort by", h("select", { value: by, onChange: (e) => { setBy(e.target.value); submitSoon(); }, style: selStyle },
+        h("option", { value: "alpha" }, "Alphabetical"), h("option", { value: "num" }, "Numerical"))),
+      field("Order", h("select", { value: order, onChange: (e) => { setOrder(e.target.value); submitSoon(); }, style: selStyle },
+        h("option", { value: "asc" }, "Ascending"), h("option", { value: "desc" }, "Descending"))),
       h("label", { style: { display: "flex", alignItems: "center", gap: 8, height: 40, fontSize: 14 } },
-        h("input", { type: "checkbox", name: "by_city", value: "1", checked: byCity, onChange: (e) => { setByCity(e.target.checked); } }),
-        "Group by city when printing"),
+        h("input", { type: "checkbox", name: "by_city", value: "1", checked: cityWise, onChange: (e) => { setCityWise(e.target.checked); submitSoon(); } }),
+        "City-wise"),
       h(Button, { type: "submit", variant: "secondary" }, "Refresh"),
-      h(ExportButtons, { pdfUrl, excelUrl, params: { as_of: asOf, city, sort, by_city: byCity ? "1" : "" } })
+      h(ExportButtons, { pdfUrl, excelUrl, params: { as_of: asOf, city: cityVal, sort: code, by_city: cityWise ? "1" : "", hide_zero: hideZero === undefined ? "" : (hideZero ? "1" : "0") } })
     );
+  }
+
+  /* Compact sort bar for reports that don't need dates/cities (Trial Balance,
+     Balance Sheet, Stock, Profit...). State lives in the page; the report
+     sorts its own rows with sortRows(). "Default" keeps the report's natural
+     order (e.g. date order in a ledger). */
+  function useReportSort() {
+    const [by, setBy] = React.useState("default");
+    const [order, setOrder] = React.useState("asc");
+    const bar = h("div", { className: "k-sortbar", style: { display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" } },
+      h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+        h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)" } }, "Sort by"),
+        h("select", { "aria-label": "Sort by", value: by, onChange: (e) => setBy(e.target.value), style: { height: 40, padding: "0 10px", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", background: "var(--surface-card)", fontSize: 16 } },
+          h("option", { value: "default" }, "Default order"), h("option", { value: "alpha" }, "Alphabetical"), h("option", { value: "num" }, "Numerical"))),
+      h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+        h("label", { style: { fontSize: "var(--text-label-size)", fontWeight: "var(--text-label-weight)" } }, "Order"),
+        h("select", { "aria-label": "Order", value: order, onChange: (e) => setOrder(e.target.value), style: { height: 40, padding: "0 10px", border: "1px solid var(--border-default)", borderRadius: "var(--radius-control)", background: "var(--surface-card)", fontSize: 16 } },
+          h("option", { value: "asc" }, "Ascending"), h("option", { value: "desc" }, "Descending"))));
+    return { by, order, bar };
+  }
+
+  /* Sorts `rows` (not mutating them) by name or amount. nameOf/numOf pick the
+     value from a row; rows where keep(row) is false (totals, b/f lines) stay
+     put at the end. by === "default" returns the rows untouched. */
+  function sortRows(rows, sort, nameOf, numOf) {
+    if (!sort || sort.by === "default") return rows;
+    const dir = sort.order === "desc" ? -1 : 1;
+    const copy = rows.slice();
+    copy.sort((a, b) => {
+      if (sort.by === "num") return dir * ((numOf(a) || 0) - (numOf(b) || 0));
+      return dir * String(nameOf(a) || "").localeCompare(String(nameOf(b) || ""), undefined, { sensitivity: "base", numeric: true });
+    });
+    return copy;
   }
 
   /* One tile per city with its total (receivables and payables are
@@ -912,5 +950,5 @@
     );
   }
 
-  window.KhatayDS = { money, plural, buildYarnNavItems, buildKiryanaNavItems, buildHardwareNavItems, buildAdminNavItems, SidebarFooter, mountShell, mountAuthShell, CsrfField, PartyFormFields, PARTY_TYPES, ComboboxField, Segmented, editUrlWithReturn, ExportButtons, AgingControls, CityTotals, GroupedTable, InvoiceList, BarcodeScanInput, focusNextOnEnter };
+  window.KhatayDS = { money, plural, buildYarnNavItems, buildKiryanaNavItems, buildHardwareNavItems, buildAdminNavItems, SidebarFooter, mountShell, mountAuthShell, CsrfField, PartyFormFields, PARTY_TYPES, ComboboxField, Segmented, editUrlWithReturn, ExportButtons, AgingControls, CityTotals, useReportSort, sortRows, GroupedTable, InvoiceList, BarcodeScanInput, focusNextOnEnter };
 })();

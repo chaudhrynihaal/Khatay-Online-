@@ -2,7 +2,7 @@
    booking info + the full delivery history against it. */
 (function () {
   const DS = window.KhatayOnlineDesignSystem_90c3f9;
-  const { Card, Badge, IconButton, DataTable, EmptyState, StatCard } = DS;
+  const { Card, Badge, IconButton, DataTable, EmptyState, StatCard, Button } = DS;
   const { money } = window.KhatayDS;
   const h = React.createElement;
   const P = window.__PAGE__;
@@ -17,7 +17,8 @@
   function Summary() {
     return h(
       Card,
-      { title: b.booking_display, subtitle: (b.voucher_type === "SALE" ? "Sale" : "Purchase") + " booking with " + (b.party_name || "—") },
+      { title: b.booking_display, subtitle: (b.voucher_type === "SALE" ? "Sale" : "Purchase") + " booking with " + (b.party_name || "—"),
+        actions: P.canEdit && b.status !== "Cancelled" ? h(Button, { variant: "secondary", icon: "pencil", onClick: () => (window.location.href = P.bookingsUrl + "?status=All&edit=" + b.id) }, "Edit booking") : null },
       h(
         "div",
         { style: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "16px" } },

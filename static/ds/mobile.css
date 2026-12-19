@@ -17,19 +17,42 @@
 :focus-visible { outline: 2px solid var(--indigo-600); outline-offset: 2px; }
 [data-combobox-field]:focus { outline: none; }
 
+
+/* ---- Report look: every ledger and report uses the Daily Cash Book's
+   styling - serif font, navy titles, teal column headings, dark-red rules,
+   dotted row lines, blue links/details. ---- */
+.k-report .k-content, .k-report .k-content *:not(svg):not(svg *):not(.urdu) { font-family: "Times New Roman", Times, serif !important; }
+.k-report .k-content .urdu { font-family: var(--font-urdu) !important; }
+.k-report .k-topbar h1 { color: #000080; font-family: "Times New Roman", Times, serif; font-weight: 700; letter-spacing: 0; }
+.k-report .k-topbar { border-bottom: 3px solid #8B0000; }
+.k-report .k-topbar div { font-family: "Times New Roman", Times, serif; }
+.k-report .k-content h2, .k-report .k-content h3 { color: #000080 !important; font-weight: 700 !important; }
+.k-report .k-content th { color: #008080 !important; font-weight: 700 !important; background: #fff !important; border-bottom: 2px solid #8B0000 !important; }
+.k-report .k-content td { border-bottom: 1px dotted #888 !important; }
+.k-report .k-content tr[style*="surface-sunken"], .k-report .k-content tr[style*="background"] td { border-bottom-style: solid !important; }
+.k-report .k-content a:not([style*="background"]) { color: #0000CC; }
+.k-report .k-content [class*="stat"] { color: #000080; }
+.k-report .k-content label { color: #008080; }
+.k-report .k-content input, .k-report .k-content select { font-family: "Times New Roman", Times, serif !important; }
+.k-report .k-content button { font-family: "Times New Roman", Times, serif !important; font-weight: 700; }
+.k-report .k-content { background: #fff; }
+.k-do-cols { column-count: 2; }
+
 /* desktop: the mobile-only chrome stays hidden */
+.k-only-mobile { display: none; }
 .k-mobile-top, .k-bottom-nav, .k-backdrop, .k-menu-close { display: none; }
 
 @media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   html, body { overflow-x: hidden; }
   #root { height: 100dvh; }
-  body { font-size: 16px; }
+  body { font-size: 14px; }
+  :root { --text-body-size: 14px; --text-body-lh: 20px; --text-body-sm-size: 13px; --text-label-size: 13px; --text-h1-size: 22px; --text-h1-lh: 28px; --text-h2-size: 18px; --text-h2-lh: 24px; --text-h3-size: 15px; --text-display-size: 26px; --text-display-lh: 32px; }
 
   /* sidebar becomes a slide-in drawer */
   .k-sidebar { position: fixed !important; top: 0; bottom: 0; left: 0; z-index: 1500; width: min(300px, 86vw) !important;
     transform: translateX(-102%); transition: transform .22s ease; box-shadow: var(--shadow-lg); }
   .k-menu-open .k-sidebar { transform: none; }
-  .k-sidebar a, .k-sidebar button { min-height: 46px; font-size: 16px !important; }
+  .k-sidebar a, .k-sidebar button { min-height: 46px; font-size: 15px !important; }
   .k-backdrop { position: fixed; inset: 0; z-index: 1400; background: rgba(15,18,30,.45); }
   .k-menu-open .k-backdrop { display: block; }
   .k-menu-close { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: none; background: transparent; color: var(--text-body); cursor: pointer; }
@@ -37,7 +60,7 @@
   /* top bar: menu button + page title (desktop Topbar's own title is hidden to avoid doubling) */
   .k-mobile-top { display: flex; align-items: center; gap: 4px; position: sticky; top: 0; z-index: 50; min-height: 56px; padding: 0 8px; background: var(--surface-card); border-bottom: 1px solid var(--border-subtle); }
   .k-menu-btn { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--text-heading); cursor: pointer; }
-  .k-mobile-title { font-size: 18px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .k-mobile-title { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .k-topbar { padding: 8px 14px !important; flex-wrap: wrap; }
   .k-topbar h1 { font-size: 15px !important; font-weight: 500 !important; color: var(--text-muted); }
   .k-main { padding-bottom: 64px; }
@@ -49,23 +72,32 @@
 
   /* stack multi-column layouts into one column */
   .k-content [style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
-  .k-content form[style*="display: flex"], .k-filter-bar { flex-direction: column !important; align-items: stretch !important; }
-  .k-filter-bar > * { width: 100%; }
+  .k-content form[style*="display: flex"] { flex-direction: column !important; align-items: stretch !important; }
+  /* filter / toolbar rows wrap two-up instead of stacking one control per line */
+  .k-filter-bar { flex-direction: row !important; flex-wrap: wrap !important; align-items: end !important; gap: 8px !important; }
+  .k-filter-bar > * { flex: 1 1 150px; min-width: 0; }
   .k-content [style*="max-width: 360px"], .k-content [style*="max-width: 480px"] { max-width: none !important; }
 
   /* touch-friendly controls, 16px text (stops iOS zooming into fields) */
   input, select, textarea { font-size: 16px !important; min-height: 44px; }
   input[type="checkbox"], input[type="radio"] { min-height: 0; width: 22px; height: 22px; }
-  button, a[role="button"], summary { min-height: 44px; min-width: 44px; font-size: 16px; }
+  button, a[role="button"], summary { min-height: 44px; min-width: 44px; font-size: 14px; }
   .k-content div:has(> input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])),
   .k-content div:has(> input[data-combobox]) { height: auto !important; min-height: 46px; }
   [data-combobox-field] { min-height: 46px !important; height: auto !important; }
-  [data-combobox-field] span { font-size: 16px !important; }
-  .k-content label { font-size: 15px !important; }
+  [data-combobox-field] span { font-size: 15px !important; }
+  .k-content h1, .k-content h2, .k-content h3 { font-size: 16px !important; line-height: 22px !important; }
+  .k-content [style*="font-size: 20px"], .k-content [style*="font-size: 22px"], .k-content [style*="font-size: 24px"] { font-size: 17px !important; }
+  .k-do-cols { column-count: 1 !important; }
+  .k-a4 { min-width: 0 !important; padding: 12px !important; }
+  .k-a4 table { font-size: 12px !important; display: table; }
+  .k-compact .c-opt { display: none; }
+  .k-only-mobile { display: inline-flex !important; }
+  .k-content label { font-size: 13px !important; }
   .k-content select { width: 100%; }
 
   /* tables scroll sideways inside their card; the first column (date/party) stays pinned */
-  .k-content table { display: block; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; font-size: 15px !important; }
+  .k-content table { display: block; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; font-size: 13px !important; }
   .k-content table th:first-child, .k-content table td:first-child { position: sticky; left: 0; background: var(--surface-card); z-index: 1; }
   .k-content table td, .k-content table th { padding-top: 10px !important; padding-bottom: 10px !important; }
   .k-content details table { display: table; }

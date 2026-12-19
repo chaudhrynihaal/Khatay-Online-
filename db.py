@@ -865,6 +865,50 @@ def list_bookings(status=None):
     return results
 
 
+def update_booking(booking_id, user_name, voucher_type, date_, party_id, quality_id, qty, rate, delivery_terms=""):
+    """Correct an entered booking (Sale or Purchase) without deleting it.
+
+    Rules: a cancelled booking can't be edited; once deliveries exist the
+    booking's type, party and item are locked (they're already on real
+    invoices) and the quantity can't drop below what was delivered. Status
+    and remaining quantity are recomputed, and the change is logged.
+    Raises ValueError with a plain-English reason when a rule is broken."""
+    b = get_booking(booking_id)
+    if not b:
+        raise ValueError("Booking not found.")
+    if b["status"] == "Cancelled":
+        raise ValueError("A cancelled booking can't be edited.")
+    if qty <= 0 or rate <= 0:
+        raise ValueError("Quantity and rate must be positive numbers.")
+    delivered = b["delivered_qty"] or 0.0
+    if delivered > 0:
+        if voucher_type != b["voucher_type"] or party_id != b["party_id"] or quality_id != b["quality_id"]:
+            raise ValueError("This booking already has deliveries, so its type, party and item can't change. "
+                             "You can still correct the quantity, rate, date and terms.")
+        if qty < delivered - 1e-9:
+            raise ValueError(f"Quantity can't be less than the {delivered:g} already delivered.")
+    if voucher_type not in ("SALE", "PURCHASE"):
+        raise ValueError("Booking type must be Sale or Purchase.")
+    new_status = "Delivered" if delivered > 0 and delivered >= qty - 1e-9 else "Open"
+    conn = get_connection()
+    cur = conn.cursor()
+    old = {k: b[k] for k in ("voucher_type", "date", "party_id", "quality_id", "qty", "rate", "delivery_terms", "status")}
+    cur.execute(
+        """UPDATE bookings SET voucher_type = ?, date = ?, party_id = ?, quality_id = ?, qty = ?, rate = ?,
+           amount = ?, delivery_terms = ?, status = ? WHERE id = ?""",
+        (voucher_type, date_, party_id, quality_id, qty, rate, qty * rate, delivery_terms, new_status, booking_id))
+    new = {"voucher_type": voucher_type, "date": date_, "party_id": party_id, "quality_id": quality_id, "qty": qty,
+           "rate": rate, "delivery_terms": delivery_terms, "status": new_status}
+    cur.execute(
+        """INSERT INTO entry_audit (at, user_name, action, transaction_id, voucher_type, voucher_display, entry_date,
+                                    old_values, new_values) VALUES (?,?,?,?,?,?,?,?,?)""",
+        (now_iso(), user_name or "", "edited", None, "BOOKING", b["booking_display"], date_,
+         _json.dumps(old, default=str), _json.dumps(new, default=str)))
+    conn.commit()
+    conn.close()
+    return True
+
+
 def get_booking(booking_id):
     conn = get_connection()
     cur = conn.cursor()
